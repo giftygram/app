@@ -2,23 +2,30 @@
 
 import { useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
-import { refreshSliderOrdersAction } from "@/app/actions/slider";
 
 /**
  * Keeps Slider-linked orders fresh while someone is actually looking at the
  * screen.
  *
  * The cron is the safety net — it catches deliveries that finish while nobody
- * is at a screen, so the customer's "delivered" email still goes out — but how
- * often it may run depends on the Vercel plan, and Operations shouldn't be
- * watching a stale board because of a billing tier. So the screen refreshes
- * itself: cheap when nothing changed, and the server skips orders it checked
- * seconds ago, so several people with the board open don't multiply into a
- * burst of calls for the same order.
+ * is at a screen, so the customer's "delivered" email still goes out. This is
+ * what keeps the board live in between.
+ *
+ * It posts to a route handler, not a Server Action, on purpose: actions run
+ * one at a time per tab, so as an action this sat in front of every save the
+ * person made. A plain fetch shares no queue with anything they're doing.
+ * The server skips orders it checked seconds ago, so several people with the
+ * board open don't multiply into a burst of calls for the same order.
  *
  * Renders nothing.
  */
-const INTERVAL_MS = 20_000;
+// Longer than it used to be (20s) because the refresh no longer blocks
+// anything, so there's nothing to win by being twitchy — and in-motion
+// orders are usually none at all, which makes most ticks a no-op.
+const INTERVAL_MS = 30_000;
+
+/** Never let one tick hang around — the next one is 30s away regardless. */
+const REQUEST_TIMEOUT_MS = 15_000;
 
 export function SliderLiveRefresh() {
   const router = useRouter();
@@ -34,7 +41,12 @@ export function SliderLiveRefresh() {
       if (running.current || document.visibilityState !== "visible") return;
       running.current = true;
       try {
-        const changed = await refreshSliderOrdersAction();
+        const res = await fetch("/api/slider/refresh", {
+          method: "POST",
+          signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        });
+        if (!res.ok) return;
+        const { changed } = (await res.json()) as { changed: boolean };
         if (changed && !cancelled) router.refresh();
       } catch {
         // Not worth putting an error in Operations' face: the cron is still

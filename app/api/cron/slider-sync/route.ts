@@ -35,6 +35,8 @@ export async function GET(request: Request) {
     return NextResponse.json({ error: "SLIDER_API_KEY is not set." }, { status: 503 });
   }
 
+  // No scope and no cap: the cron is where the full set belongs, including
+  // the two-day chase for a delivery photo that the screen no longer does.
   const results = await syncAllSliderOrders();
   // Backstop for orders that reached READY with a courier already attached by
   // a route that doesn't promote them itself — an Operations status override,

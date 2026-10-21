@@ -182,15 +182,40 @@ export function pendingSliderSyncWhere(): Prisma.OrderWhereInput {
 }
 
 /**
- * Syncs every order that needs it.
+ * Which orders the *screen* refresh should look at: only ones still moving.
  *
- * `maxAgeMs` skips orders checked very recently, so the screen-driven refresh
- * (several people with the ops board open, every few seconds) can't multiply
- * into a burst of calls for the same order — the cron passes nothing and
- * always checks.
+ * Deliberately narrower than pendingSliderSyncWhere. That set also chases
+ * delivered orders for a proof photo for two days, which is worth doing —
+ * about 90% of Slider orders do get one — but it is not worth doing while
+ * someone is waiting. Measured on the live shop, the wider set was nine
+ * already-delivered orders, 2.1s each, 19s a pass, every 20 seconds, in
+ * every open tab, changing nothing. The photo chase belongs to the cron,
+ * where nobody is blocked by it.
  */
-export async function syncAllSliderOrders(maxAgeMs?: number): Promise<SliderSyncResult[]> {
-  const where = pendingSliderSyncWhere();
+export function liveSliderSyncWhere(): Prisma.OrderWhereInput {
+  return {
+    sliderOrderNumber: { not: null },
+    status: { in: ACTIVE_STATUSES },
+  };
+}
+
+/**
+ * Syncs every order matching `where` (the full pending set by default).
+ *
+ * `maxAgeMs` skips orders checked very recently, so several people with the
+ * ops board open can't multiply into a burst of calls for the same order —
+ * the cron passes nothing and always checks. `limit` caps a single pass, so
+ * a backlog can never turn one refresh into a minutes-long call.
+ */
+export async function syncAllSliderOrders({
+  maxAgeMs,
+  where = pendingSliderSyncWhere(),
+  limit,
+}: {
+  maxAgeMs?: number;
+  where?: Prisma.OrderWhereInput;
+  limit?: number;
+} = {}): Promise<SliderSyncResult[]> {
   if (maxAgeMs) {
     where.AND = [
       {
@@ -210,6 +235,10 @@ export async function syncAllSliderOrders(maxAgeMs?: number): Promise<SliderSync
       status: true,
       sliderOrderNumber: true,
     },
+    // Oldest check first, so a capped pass still works through everything
+    // across consecutive runs rather than re-checking the same few.
+    orderBy: { sliderSyncedAt: { sort: "asc", nulls: "first" } },
+    ...(limit ? { take: limit } : {}),
   });
 
   // Sequential on purpose: this runs every few minutes against a handful of

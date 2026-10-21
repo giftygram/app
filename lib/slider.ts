@@ -114,6 +114,18 @@ export function isSliderConfigured() {
 }
 
 /**
+ * Caps on how long we'll wait on Slider.
+ *
+ * Reads are polled on a timer, so a slow one is better abandoned than left
+ * to hold a request open — measured at ~2.1s each in normal operation, so a
+ * generous ceiling still catches a genuine stall. A dispatch is spending
+ * real money and gets longer: giving up early risks a rider being sent that
+ * we then have no record of.
+ */
+const READ_TIMEOUT_MS = 8_000;
+const DISPATCH_TIMEOUT_MS = 30_000;
+
+/**
  * Fetches one delivery. Throws SliderError rather than returning null so the
  * caller can tell "Slider says this order doesn't exist" (404 — almost always
  * a mistyped order number) apart from "Slider is down", and show Operations
@@ -129,10 +141,14 @@ export async function fetchSliderDelivery(orderNumber: string): Promise<SliderDe
       headers: { "X-Slider-Key": apiKey },
       // Status is the whole point of the call — a cached one is worthless.
       cache: "no-store",
+      signal: AbortSignal.timeout(READ_TIMEOUT_MS),
     });
   } catch (error) {
+    const timedOut = error instanceof DOMException && error.name === "TimeoutError";
     throw new SliderError(
-      `Couldn't reach Slider: ${error instanceof Error ? error.message : "network error"}`
+      timedOut
+        ? `Slider didn't answer within ${READ_TIMEOUT_MS / 1000}s.`
+        : `Couldn't reach Slider: ${error instanceof Error ? error.message : "network error"}`
     );
   }
 
@@ -342,10 +358,14 @@ async function sliderPost(path: string, body: unknown) {
       headers: { "X-Slider-Key": apiKey, "Content-Type": "application/json" },
       body: JSON.stringify(body),
       cache: "no-store",
+      signal: AbortSignal.timeout(DISPATCH_TIMEOUT_MS),
     });
   } catch (error) {
+    const timedOut = error instanceof DOMException && error.name === "TimeoutError";
     throw new SliderError(
-      `Couldn't reach Slider: ${error instanceof Error ? error.message : "network error"}`
+      timedOut
+        ? `Slider didn't answer within ${DISPATCH_TIMEOUT_MS / 1000}s — check their dashboard before trying again, in case the rider was booked anyway.`
+        : `Couldn't reach Slider: ${error instanceof Error ? error.message : "network error"}`
     );
   }
 

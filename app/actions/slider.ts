@@ -3,10 +3,9 @@
 import { revalidatePath } from "next/cache";
 import { db } from "@/lib/db";
 import { requireRole } from "@/lib/auth";
-import { syncAllSliderOrders, syncSliderOrder } from "@/lib/sliderSync";
+import { syncSliderOrder } from "@/lib/sliderSync";
 import { SliderError, type SliderVehicleOption } from "@/lib/slider";
 import { pinPreviewLink } from "@/lib/mapsLink";
-import { promoteDispatchReadyOrders } from "@/lib/dispatchReady";
 import {
   dispatchOrderToSlider,
   quoteSliderForOrder,
@@ -114,43 +113,6 @@ function revalidateOrder(orderId: string, trackingToken: string) {
   revalidatePath(`/track/${encodeURIComponent(trackingToken)}`);
 }
 
-/**
- * Screen-driven refresh, called from the ops board and order pages every few
- * seconds while someone is looking (see SliderLiveRefresh).
- *
- * The cron behind /api/cron/slider-sync is the safety net for deliveries that
- * finish when nobody's at a screen; this is what makes the board feel live
- * without depending on how often the host lets a cron run. Returns whether
- * anything actually changed, so the client only re-renders when there's
- * something new to show.
- */
-export async function refreshSliderOrdersAction(): Promise<boolean> {
-  await requireRole("OPERATIONS");
-
-  // Skip orders checked in the last 15 seconds: with several people on the
-  // board, un-throttled ticks would hammer Slider for the same few orders.
-  const results = await syncAllSliderOrders(15_000);
-  const promoted = await promoteDispatchReadyOrders();
-  const changed = results.filter((result) => result.newStatus || result.photoSaved);
-  if (changed.length === 0 && promoted.length === 0) return false;
-
-  revalidatePath("/ops");
-  revalidatePath("/driver");
-  for (const result of changed) {
-    revalidatePath(`/ops/orders/${result.orderId}`);
-    revalidatePath(`/deliver/${result.orderId}`);
-  }
-
-  const orders = await db.order.findMany({
-    where: { id: { in: changed.map((result) => result.orderId) } },
-    select: { trackingToken: true },
-  });
-  for (const order of orders) {
-    revalidatePath(`/track/${encodeURIComponent(order.trackingToken)}`);
-  }
-
-  return true;
-}
 
 /* ------------------------------------------------------------------ *
  * Ordering a Slider rider from here
