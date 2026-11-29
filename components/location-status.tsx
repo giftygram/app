@@ -1,0 +1,67 @@
+import { isRoutablePrecision } from "@/lib/geocode";
+import { cn } from "@/lib/cn";
+
+/**
+ * Says whether we actually know where this order goes.
+ *
+ * Deliberately shows the address Google matched, not just a tick. A lookup
+ * that is confident and wrong is the dangerous case — "Villa 18, 25b Street"
+ * exists in several places — and the only way anyone catches it is by reading
+ * what was matched against what the customer wrote.
+ */
+export function LocationStatus({
+  latitude,
+  longitude,
+  locationSource,
+  locationPrecision,
+  locationLabel,
+}: {
+  latitude: number | null;
+  longitude: number | null;
+  locationSource: string | null;
+  locationPrecision: string | null;
+  locationLabel: string | null;
+}) {
+  const placed = latitude !== null && longitude !== null;
+  const routable = placed && isRoutablePrecision(locationPrecision);
+  const fromPin = locationSource === "PIN";
+
+  const tone = routable
+    ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+    : "border-amber-300 bg-amber-50 text-amber-900";
+
+  const headline = !placed
+    ? "Not on the map yet"
+    : fromPin
+      ? "Pin confirmed"
+      : routable
+        ? "Found from the address"
+        : "Too vague to route";
+
+  const detail = !placed
+    ? "We couldn't place this address. Ask the customer for their pin and paste it above."
+    : fromPin
+      ? "Someone pasted this pin, so it's taken as correct."
+      : routable
+        ? "Matched automatically — check it looks right."
+        : "Only matched to the area, not a building. Paste a pin before this goes on a route.";
+
+  return (
+    <div className={cn("rounded-xl border px-3 py-2.5", tone)}>
+      <div className="flex items-center justify-between gap-2">
+        <p className="text-xs font-bold uppercase tracking-wide">
+          {routable ? "📍" : "⚠"} {headline}
+        </p>
+        {placed && (
+          <span className="shrink-0 font-mono text-[10px] opacity-70">
+            {latitude!.toFixed(5)}, {longitude!.toFixed(5)}
+          </span>
+        )}
+      </div>
+      <p className="mt-1 text-xs">{detail}</p>
+      {locationLabel && !fromPin && (
+        <p className="mt-1 text-xs font-medium">Matched: {locationLabel}</p>
+      )}
+    </div>
+  );
+}

@@ -9,6 +9,7 @@ import {
   type ShopifyOrderPayload,
 } from "@/lib/shopify";
 import { createUniqueTrackingToken } from "@/lib/trackingToken";
+import { locateOrderInBackground } from "@/lib/orderLocation";
 
 // Shopify expects a fast 2xx response and retries (with backoff, then
 // disables the webhook after enough consecutive failures) on anything else —
@@ -88,6 +89,17 @@ export async function POST(request: Request) {
         });
       }
     }
+    // Shopify can correct an address after the fact; if we have no point yet,
+    // or the address moved, try again. Backgrounded — Shopify wants a fast 2xx
+    // and retries anything slow.
+    if (!existing.latitude || existing.deliveryAddress !== mapped.deliveryAddress) {
+      locateOrderInBackground({
+        id: existing.id,
+        mapsLink: existing.mapsLink,
+        deliveryAddress: mapped.deliveryAddress,
+        deliveryArea: mapped.deliveryArea,
+      });
+    }
     return NextResponse.json({ ok: true, orderId: existing.id, deduped: true });
   }
 
@@ -121,6 +133,8 @@ export async function POST(request: Request) {
   await db.statusEvent.create({
     data: { orderId: created.id, fromStatus: null, toStatus: status, employeeId: null },
   });
+
+  locateOrderInBackground(created);
 
   return NextResponse.json({ ok: true, orderId: created.id });
 }

@@ -65,6 +65,25 @@ model Order {
   deliveryArea     String?
   deliveryMethod   String? // "PICKUP" | "DELIVERY" — from Shopify's checkout note attribute
   mapsLink         String?
+
+  // Where the delivery actually is, as a point on the map. Needed before any
+  // of this can be routed or paid by distance: a written address can't be
+  // measured. Two ways in, and a pasted pin always wins over a lookup —
+  // someone chose it deliberately.
+  latitude          Float?
+  longitude         Float?
+  /// "PIN" (read out of a pasted map link) or "GEOCODE" (looked up from the
+  /// written address).
+  locationSource    String?
+  /// How precise it is. For a geocode this is Google's own answer — ROOFTOP
+  /// is a specific building, APPROXIMATE is "somewhere in this city" and is
+  /// not good enough to route or pay against. "PIN" for a pasted pin.
+  locationPrecision String?
+  /// The address Google believes it matched, kept so Operations can spot a
+  /// confident-looking match that is simply the wrong place.
+  locationLabel     String?
+  locationAt        DateTime? @db.Timestamptz(3)
+
   cardMessage      String?
   occasion         String?
   deadlineAt       DateTime? @db.Timestamptz(3)

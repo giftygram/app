@@ -7,6 +7,7 @@ import { requireOpsAccess, requireRole } from "@/lib/auth";
 import { nextWhatsAppOrderNumber } from "@/lib/orderNumber";
 import { createUniqueTrackingToken } from "@/lib/trackingToken";
 import { savePhoto } from "@/lib/photos";
+import { locateOrder, locateOrderInBackground } from "@/lib/orderLocation";
 import { allBouquetsPhotographed } from "@/lib/bouquetPhotos";
 import { ACTIVE_STATUSES, ORDER_STATUSES, type OrderStatus } from "@/lib/status";
 import {
@@ -72,6 +73,10 @@ export async function createOrderAction(formData: FormData) {
 
   await logStatus(order.id, null, "NEW", session.employeeId);
 
+  // Place it on the map in the background — this is a round trip to Google
+  // and must not make Operations wait, nor stop the order being created.
+  locateOrderInBackground(order);
+
   revalidatePath("/ops");
   redirect(`/ops/orders/${order.id}`);
 }
@@ -111,6 +116,9 @@ export async function updateOrderAction(orderId: string, formData: FormData) {
     throw new Error("Recipient name, phone, and address are required.");
   }
 
+  const addressChanged =
+    deliveryAddress !== order.deliveryAddress || deliveryArea !== order.deliveryArea;
+
   await db.order.update({
     where: { id: orderId },
     data: {
@@ -132,6 +140,13 @@ export async function updateOrderAction(orderId: string, formData: FormData) {
       editedByOps: true,
     },
   });
+
+  // A corrected address makes the old coordinates wrong, not stale — and a
+  // wrong point is worse than none, because it routes and pays as if it were
+  // right. Place it again from scratch.
+  if (addressChanged) {
+    locateOrderInBackground({ id: orderId, mapsLink: order.mapsLink, deliveryAddress, deliveryArea });
+  }
 
   revalidatePath("/ops");
   revalidatePath(`/ops/orders/${orderId}`);
@@ -182,7 +197,12 @@ export async function updateMapsLinkAction(orderId: string, formData: FormData) 
 
   const mapsLink = String(formData.get("mapsLink") ?? "").trim() || null;
 
-  await db.order.update({ where: { id: orderId }, data: { mapsLink } });
+  const order = await db.order.update({ where: { id: orderId }, data: { mapsLink } });
+
+  // Awaited, not backgrounded: someone has just pasted a pin and is looking
+  // at the screen to see whether it took. A pin read from a long Maps URL
+  // needs no network at all; only a shortened link does.
+  await locateOrder(order);
 
   revalidatePath("/ops");
   revalidatePath(`/ops/orders/${orderId}`);

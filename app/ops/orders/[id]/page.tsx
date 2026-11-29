@@ -44,6 +44,7 @@ import { requireOpsAccess } from "@/lib/auth";
 import { isFullOperations } from "@/lib/roles";
 import { canAttachCourier } from "@/lib/dispatchReady";
 import { bouquetSlots } from "@/lib/bouquetPhotos";
+import { LocationStatus } from "@/components/location-status";
 import { formatDeliveryWindow, formatDubaiDateTime, formatDubaiTime } from "@/lib/date";
 import {
   driverDeliveryLinkMessage,
@@ -335,6 +336,15 @@ export default async function OrderDetailPage(props: PageProps<"/ops/orders/[id]
               Save
             </SubmitButton>
           </form>
+          <div className="mt-2">
+            <LocationStatus
+              latitude={order.latitude}
+              longitude={order.longitude}
+              locationSource={order.locationSource}
+              locationPrecision={order.locationPrecision}
+              locationLabel={order.locationLabel}
+            />
+          </div>
         </div>
         <div>
           <p className="text-xs text-muted mb-1.5">Florist</p>

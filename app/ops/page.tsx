@@ -24,6 +24,7 @@ const FILTERS: { key: string; label: string }[] = [
   { key: "DELIVERED", label: "Delivered" },
   { key: "FAILED_DELIVERY", label: "Failed" },
   { key: "active", label: "Active" },
+  { key: "needspin", label: "Needs pin" },
   { key: "nodate", label: "No date" },
   { key: "pastdue", label: "Past due" },
 ];
@@ -107,6 +108,39 @@ export default async function OpsBoardPage(props: PageProps<"/ops">) {
           Reschedule delivery on the order.
         </p>
         <OrderList orders={orders} emptyMessage="Nothing waiting on a delivery date 🎉" />
+      </div>
+    );
+  }
+
+  // Orders we can't put on a route because we don't know where they are:
+  // either nothing matched, or only the area did. Bypasses the day filter —
+  // these need chasing with the customer before the delivery day, not on it.
+  if (filter === "needspin") {
+    const orders = await db.order.findMany({
+      where: {
+        status: { in: ACTIVE_STATUSES },
+        OR: [{ latitude: null }, { locationPrecision: { notIn: ["PIN", "ROOFTOP", "RANGE_INTERPOLATED"] } }],
+      },
+      include: { florist: true, driver: true },
+      orderBy: [{ deadlineAt: { sort: "asc", nulls: "last" } }, { createdAt: "asc" }],
+      take: 200,
+    });
+    return (
+      <div className="flex flex-col gap-5">
+        <SearchBar q={q} />
+        <div className="flex items-center justify-between gap-3">
+          <h2 className="text-sm font-semibold text-foreground">
+            Need a pin before they can be routed ({orders.length})
+          </h2>
+          <Link href="/ops" className="text-sm text-brand hover:underline">
+            Back to today
+          </Link>
+        </div>
+        <p className="text-sm text-muted -mt-3">
+          We couldn&apos;t place these from the written address, or only matched the area. Open one
+          and paste the customer&apos;s pin into Google Maps link.
+        </p>
+        <OrderList orders={orders} emptyMessage="Every active order is on the map 🎉" />
       </div>
     );
   }
