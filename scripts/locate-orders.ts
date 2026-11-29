@@ -42,7 +42,7 @@ async function main() {
 
   console.log(`${apply ? "PLACING" : "DRY RUN —"} ${orders.length} orders from the last ${days} days\n`);
 
-  const tally = { pin: 0, rooftop: 0, interpolated: 0, vague: 0, noMatch: 0, error: 0 };
+  const tally = { pin: 0, rooftop: 0, interpolated: 0, street: 0, city: 0, noMatch: 0, error: 0 };
   const examples: string[] = [];
 
   for (const [i, order] of orders.entries()) {
@@ -59,11 +59,12 @@ async function main() {
       else tally.error++;
       if (examples.length < 10) examples.push(`  ✗ ${order.orderNumber}  "${order.deliveryAddress.slice(0, 50)}"  (${outcome.reason})`);
     } else {
-      const p = outcome.result.partialMatch ? "APPROXIMATE" : outcome.result.precision;
+      const p = outcome.result.precision;
       if (p === "ROOFTOP") tally.rooftop++;
       else if (p === "RANGE_INTERPOLATED") tally.interpolated++;
+      else if (p === "GEOMETRIC_CENTER") tally.street++;
       else {
-        tally.vague++;
+        tally.city++;
         if (examples.length < 10) examples.push(`  ~ ${order.orderNumber}  "${order.deliveryAddress.slice(0, 40)}" -> ${outcome.result.label.slice(0, 40)} (${p})`);
       }
       if (apply) await locateOrder(order);
@@ -74,15 +75,19 @@ async function main() {
     if ((i + 1) % 100 === 0) console.log(`  …${i + 1}/${orders.length}`);
   }
 
-  const routable = tally.pin + tally.rooftop + tally.interpolated;
+  const exact = tally.pin + tally.rooftop + tally.interpolated;
+  const routable = exact + tally.street;
   const pct = (n: number) => (orders.length ? Math.round((n / orders.length) * 100) : 0);
   console.log(`\nRESULT`);
   console.log(`  pasted pin (always routable) : ${tally.pin}`);
   console.log(`  ROOFTOP  (a building)        : ${tally.rooftop}`);
   console.log(`  INTERPOLATED (a street)      : ${tally.interpolated}`);
   console.log(`  ------------------------------`);
-  console.log(`  ROUTABLE                     : ${routable}  (${pct(routable)}%)`);
-  console.log(`  too vague (area only)        : ${tally.vague}  (${pct(tally.vague)}%)`);
+  console.log(`  GEOMETRIC_CENTER (a street)  : ${tally.street}`);
+  console.log(`  ------------------------------`);
+  console.log(`  exact (building)             : ${exact}  (${pct(exact)}%)`);
+  console.log(`  good enough for distance     : ${routable}  (${pct(routable)}%)   <- incl. street-level`);
+  console.log(`  city centre only, unusable   : ${tally.city}  (${pct(tally.city)}%)`);
   console.log(`  no match at all              : ${tally.noMatch}  (${pct(tally.noMatch)}%)`);
   console.log(`  lookup errors                : ${tally.error}`);
   if (examples.length) console.log(`\nexamples needing a human:\n${examples.join("\n")}`);

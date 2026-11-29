@@ -119,7 +119,10 @@ export default async function OpsBoardPage(props: PageProps<"/ops">) {
     const orders = await db.order.findMany({
       where: {
         status: { in: ACTIVE_STATUSES },
-        OR: [{ latitude: null }, { locationPrecision: { notIn: ["PIN", "ROOFTOP", "RANGE_INTERPOLATED"] } }],
+        OR: [
+          { latitude: null },
+          { locationPrecision: { notIn: ["PIN", "ROOFTOP", "RANGE_INTERPOLATED", "GEOMETRIC_CENTER"] } },
+        ],
       },
       include: { florist: true, driver: true },
       orderBy: [{ deadlineAt: { sort: "asc", nulls: "last" } }, { createdAt: "asc" }],

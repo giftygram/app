@@ -1,4 +1,4 @@
-import { isRoutablePrecision } from "@/lib/geocode";
+import { isExactPrecision, isRoutablePrecision } from "@/lib/geocode";
 import { cn } from "@/lib/cn";
 
 /**
@@ -30,21 +30,26 @@ export function LocationStatus({
     ? "border-emerald-200 bg-emerald-50 text-emerald-800"
     : "border-amber-300 bg-amber-50 text-amber-900";
 
+  const exact = placed && isExactPrecision(locationPrecision);
   const headline = !placed
     ? "Not on the map yet"
     : fromPin
       ? "Pin confirmed"
-      : routable
-        ? "Found from the address"
-        : "Too vague to route";
+      : exact
+        ? "Found — exact building"
+        : routable
+          ? "Found — street level"
+          : "Only matched the emirate";
 
   const detail = !placed
     ? "We couldn't place this address. Ask the customer for their pin and paste it above."
     : fromPin
       ? "Someone pasted this pin, so it's taken as correct."
-      : routable
-        ? "Matched automatically — check it looks right."
-        : "Only matched to the area, not a building. Paste a pin before this goes on a route.";
+      : exact
+        ? "Matched to a building — check it looks right."
+        : routable
+          ? "Matched to the right street, not the exact door. Fine for routing; the driver has the address and phone for the last bit."
+          : "Only matched the middle of the emirate, which could be 10km out. Ask the customer for their pin before this goes on a route.";
 
   return (
     <div className={cn("rounded-xl border px-3 py-2.5", tone)}>

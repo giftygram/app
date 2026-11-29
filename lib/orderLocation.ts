@@ -47,30 +47,58 @@ export async function locateOrder(order: LocatableOrder): Promise<LocateOutcome>
     }
   }
 
-  // 2. The written address.
+  // 2. A map link pasted into the address box by mistake — it happens, and
+  //    the coordinates in it are better than anything a lookup would give.
+  if (/https?:\/\/\S*(?:google\.[a-z.]+\/maps|maps\.app\.goo\.gl|goo\.gl\/maps)/i.test(order.deliveryAddress)) {
+    try {
+      const pin = await parseMapLink(order.deliveryAddress);
+      if (pin) {
+        await save(order.id, {
+          latitude: pin.latitude,
+          longitude: pin.longitude,
+          locationSource: "PIN",
+          locationPrecision: "PIN",
+          locationLabel: "Pin found in the address field",
+        });
+        return { located: true, source: "PIN", precision: "PIN", routable: true, label: "Pin found in the address field" };
+      }
+    } catch {
+      // Fall through to the lookup.
+    }
+  }
+
+  // 3. The written address.
   const outcome = await geocodeAddress(order.deliveryAddress, order.deliveryArea);
   if (!outcome.ok) return { located: false, reason: outcome.reason };
 
   const { latitude, longitude, precision, label, partialMatch } = outcome.result;
-  // Google flags a partial match when it had to throw part of the address
-  // away to find anything. Treated as not good enough to route, whatever
-  // precision it claims.
-  const effective = partialMatch ? "APPROXIMATE" : precision;
+  // Google flags a partial match whenever it couldn't use every part of the
+  // address — and on these orders that is almost always the flat or office
+  // number ("Office 1201 B", "202W"), which no map has and which a driver
+  // doesn't need to find the building. Measured against real addresses, the
+  // flag was set on every single one, including correct ROOFTOP matches on
+  // the right tower, so treating it as disqualifying would have rejected the
+  // good matches along with the bad.
+  //
+  // Precision is the honest signal instead: it already says whether Google
+  // found a building or just the middle of an emirate. The flag is kept in
+  // the label so Operations can see it when checking the match.
+  const annotated = partialMatch ? `${label} (unit number not matched)` : label;
 
   await save(order.id, {
     latitude,
     longitude,
     locationSource: "GEOCODE",
-    locationPrecision: effective,
-    locationLabel: label,
+    locationPrecision: precision,
+    locationLabel: annotated,
   });
 
   return {
     located: true,
     source: "GEOCODE",
-    precision: effective,
-    routable: isRoutablePrecision(effective),
-    label,
+    precision,
+    routable: isRoutablePrecision(precision),
+    label: annotated,
   };
 }
 

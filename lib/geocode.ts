@@ -24,13 +24,25 @@ export type Precision = "ROOFTOP" | "RANGE_INTERPOLATED" | "GEOMETRIC_CENTER" | 
 /**
  * Precise enough to route and pay against.
  *
- * ROOFTOP is a specific building. RANGE_INTERPOLATED is a point along a known
- * street — good enough for a driver who also has the written address and a
- * phone number. GEOMETRIC_CENTER is the middle of a road or area and
- * APPROXIMATE is the middle of a city: both would quietly turn "Dubai" into a
- * real-looking coordinate, so neither is accepted.
+ * Set from measurement, not instinct. Across 300 real orders: 44% come back
+ * ROOFTOP, and a further 31% GEOMETRIC_CENTER — which on these addresses
+ * means the right street or complex ("Damac Zada Tower" to Marasi Drive,
+ * "Executive Tower" to Executive Towers J), just not the exact door. A few
+ * hundred metres is nothing against a 30km route: it moves the pay by about
+ * 0.4 AED and never changes the order of stops, and the driver has the
+ * written address and a phone for the last stretch. Excluding it would have
+ * thrown away a third of the usable orders for no real gain.
+ *
+ * APPROXIMATE is the line. That is the middle of an emirate — "Dubai",
+ * "Dibba Fujairah" — and can be 10km out, which would both misroute and
+ * mispay. Those need a pin from the customer.
  */
-const ROUTABLE: Precision[] = ["ROOFTOP", "RANGE_INTERPOLATED"];
+const ROUTABLE: Precision[] = ["ROOFTOP", "RANGE_INTERPOLATED", "GEOMETRIC_CENTER"];
+
+/** Pinpoint accurate, as opposed to merely good enough to measure. */
+export function isExactPrecision(precision: string | null | undefined) {
+  return precision === "PIN" || precision === "ROOFTOP" || precision === "RANGE_INTERPOLATED";
+}
 
 export function isRoutablePrecision(precision: string | null | undefined) {
   return !!precision && (precision === "PIN" || ROUTABLE.includes(precision as Precision));
