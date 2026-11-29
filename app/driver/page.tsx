@@ -20,7 +20,10 @@ export default async function DriverQueuePage() {
     }),
     db.order.findMany({
       where: { driverId: session.employeeId, status: { in: ["ASSIGNED_DRIVER", "OUT_FOR_DELIVERY"] } },
-      include: { photos: { where: { type: "BOUQUET" }, orderBy: { createdAt: "desc" }, take: 1 } },
+      include: {
+        photos: { where: { type: "BOUQUET" }, orderBy: { createdAt: "desc" }, take: 1 },
+        routeStop: { select: { routeId: true, payAed: true } },
+      },
       orderBy: [{ deadlineAt: { sort: "asc", nulls: "last" } }, { createdAt: "asc" }],
     }),
     db.order.findMany({
@@ -30,12 +33,13 @@ export default async function DriverQueuePage() {
     }),
   ]);
 
-  // What the work currently on their screen is worth, each order priced
-  // alone. Null when none of them has been measured yet, so the driver sees
-  // nothing rather than a confident zero.
-  const measured = toDo.filter((o) => o.soloDistanceM !== null);
-  const assignedPay = measured.length
-    ? measured.reduce((sum, o) => sum + priceSolo(o.soloDistanceM!).totalAed, 0)
+  // What the loose work is worth — orders not on a route, each priced alone.
+  // Anything on a route is deliberately left out: the route card above
+  // already shows what that pays, and showing a solo price for the same
+  // deliveries would put two different numbers for one job on one screen.
+  const loose = toDo.filter((o) => !o.routeStop && o.soloDistanceM !== null);
+  const assignedPay = loose.length
+    ? loose.reduce((sum, o) => sum + priceSolo(o.soloDistanceM!).totalAed, 0)
     : null;
 
   return (
@@ -71,11 +75,12 @@ export default async function DriverQueuePage() {
           <p className="text-lg font-semibold text-foreground">
             {formatAed(assignedPay)}
             <span className="ml-2 text-sm font-normal text-muted">
-              across {toDo.length} {toDo.length === 1 ? "delivery" : "deliveries"}
+              across {loose.length} {loose.length === 1 ? "delivery" : "deliveries"}
             </span>
           </p>
           <p className="mt-0.5 text-xs text-muted">
-            Each priced on its own. Grouped into a route, the route total is what gets paid.
+            Not on a route — each priced on its own. Put them on a route together and the
+            total comes down.
           </p>
         </div>
       )}
@@ -134,10 +139,16 @@ export default async function DriverQueuePage() {
                   {!overdue && dueSoon && (
                     <p className="text-xs font-semibold text-amber-600 mt-1">Due soon</p>
                   )}
-                  {order.soloDistanceM !== null && (
+                  {order.routeStop ? (
                     <p className="mt-1 text-xs font-semibold text-emerald-700">
-                      <DeliveryEarning soloDistanceM={order.soloDistanceM} compact />
+                      {formatAed(order.routeStop.payAed)} · on your route
                     </p>
+                  ) : (
+                    order.soloDistanceM !== null && (
+                      <p className="mt-1 text-xs font-semibold text-emerald-700">
+                        <DeliveryEarning soloDistanceM={order.soloDistanceM} compact />
+                      </p>
+                    )
                   )}
                 </div>
               </Link>
