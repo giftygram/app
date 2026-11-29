@@ -41,8 +41,61 @@ function computeStats(assigned: OrderForStats[], selfEmployeeId: string | null) 
   };
 }
 
+/**
+ * On-time history, worked out from the orders themselves.
+ *
+ * The earnings ledger only starts from the day it was switched on, but
+ * whether a delivery made its window is recoverable for everything already
+ * delivered: the status event says when, the order says when it was due.
+ * Only orders where the customer actually chose a window are counted —
+ * including the rest would score the noon default and drag the fleet from
+ * 59% to 53% for something no driver did.
+ */
+async function onTimeHistory(days: number) {
+  const since = new Date(Date.now() - days * 86400000);
+  const delivered = await db.order.findMany({
+    where: { status: "DELIVERED", deadlineAt: { not: null }, deliveryTimeSlot: { not: null }, updatedAt: { gte: since } },
+    select: {
+      deadlineAt: true,
+      driver: { select: { name: true } },
+      externalDriverName: true,
+      statusEvents: {
+        where: { toStatus: "DELIVERED" },
+        orderBy: { createdAt: "asc" },
+        take: 1,
+        select: { createdAt: true },
+      },
+    },
+  });
+
+  const byWho = new Map<string, { n: number; ok: number }>();
+  let n = 0;
+  let ok = 0;
+  for (const o of delivered) {
+    const at = o.statusEvents[0]?.createdAt;
+    if (!at) continue;
+    const who = o.driver?.name ?? o.externalDriverName ?? "Unassigned";
+    const onTime = at <= o.deadlineAt!;
+    const b = byWho.get(who) ?? { n: 0, ok: 0 };
+    b.n++;
+    if (onTime) b.ok++;
+    byWho.set(who, b);
+    n++;
+    if (onTime) ok++;
+  }
+  return {
+    total: n,
+    onTime: ok,
+    rows: [...byWho.entries()]
+      .filter(([, b]) => b.n >= 10)
+      .map(([name, b]) => ({ name, ...b, pct: Math.round((b.ok / b.n) * 100) }))
+      .sort((a, b) => a.pct - b.pct),
+  };
+}
+
 export default async function DriverReliabilityReportPage() {
   await requireRole("OPERATIONS");
+  const history = await onTimeHistory(30);
 
   const orderSelect = {
     id: true,
@@ -95,6 +148,49 @@ export default async function DriverReliabilityReportPage() {
 
   return (
     <div className="flex flex-col gap-6">
+      {history.total > 0 && (
+        <section className="flex flex-col gap-3">
+          <div>
+            <h3 className="text-sm font-semibold text-foreground">On-time, last 30 days</h3>
+            <p className="mt-0.5 text-xs text-muted">
+              Delivered within the window the customer chose. Orders where nobody picked a window
+              are left out — they default to a noon deadline, and counting them would mark a
+              perfectly good afternoon delivery late.
+            </p>
+          </div>
+          <div className="rounded-2xl border border-line bg-surface p-4">
+            <p className="text-2xl font-semibold text-foreground">
+              {Math.round((history.onTime / history.total) * 100)}%
+              <span className="ml-2 text-sm font-normal text-muted">
+                {history.onTime} of {history.total} deliveries
+              </span>
+            </p>
+          </div>
+          <div className="flex flex-col gap-2">
+            {history.rows.map((r) => (
+              <div key={r.name} className="rounded-xl border border-line bg-surface px-4 py-3">
+                <div className="flex items-baseline justify-between gap-3">
+                  <p className="text-sm font-semibold text-foreground">{r.name}</p>
+                  <p className="text-sm text-muted">
+                    <span className="font-semibold text-foreground">{r.pct}%</span> · {r.n}{" "}
+                    deliveries
+                  </p>
+                </div>
+                <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-background">
+                  <div
+                    className={cn(
+                      "h-full rounded-full",
+                      r.pct >= 80 ? "bg-emerald-500" : r.pct >= 60 ? "bg-amber-500" : "bg-red-500"
+                    )}
+                    style={{ width: `${r.pct}%` }}
+                  />
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
       <div>
         <h3 className="text-sm font-semibold text-foreground">Driver reliability</h3>
         <p className="text-xs text-muted mt-0.5">

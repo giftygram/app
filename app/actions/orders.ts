@@ -9,6 +9,7 @@ import { createUniqueTrackingToken } from "@/lib/trackingToken";
 import { savePhoto } from "@/lib/photos";
 import { locateOrder, locateOrderInBackground } from "@/lib/orderLocation";
 import { allBouquetsPhotographed } from "@/lib/bouquetPhotos";
+import { recordDeliveryEarning } from "@/lib/earnings";
 import { ACTIVE_STATUSES, ORDER_STATUSES, type OrderStatus } from "@/lib/status";
 import {
   deliveryTimeSlotFor,
@@ -639,6 +640,9 @@ async function doMarkDelivered(order: { id: string; status: string }, photo: Fil
     db.order.update({ where: { id: order.id }, data: { status: "DELIVERED" } }),
   ]);
   await logStatus(order.id, order.status, "DELIVERED", employeeId);
+  // Write the pay down now, while the facts are true. Doing it later would
+  // mean recomputing against whatever the rates happen to be then.
+  await recordDeliveryEarning(order.id);
 
   revalidatePath("/driver");
   revalidatePath("/ops");

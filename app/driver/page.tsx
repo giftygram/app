@@ -44,6 +44,16 @@ export default async function DriverQueuePage() {
 
   return (
     <div className="flex flex-col gap-8">
+      <Link
+        href="/driver/earnings"
+        className="rounded-2xl border border-line bg-surface px-4 py-3 hover:border-brand transition-colors"
+      >
+        <p className="text-sm font-semibold text-foreground">My earnings →</p>
+        <p className="mt-0.5 text-xs text-muted">
+          This month&apos;s total, distance, time on the road and on-time score.
+        </p>
+      </Link>
+
       {routes.map((route) => {
         const done = route.stops.filter((s) => s.order.status === "DELIVERED").length;
         return (

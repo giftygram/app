@@ -23,6 +23,7 @@ model Employee {
   floristOrders Order[]       @relation("FloristOrders")
   driverOrders  Order[]       @relation("DriverOrders")
   driverRoutes  Route[]       @relation("DriverRoutes")
+  earnings      DeliveryEarning[]
   statusEvents  StatusEvent[]
 }
 
@@ -146,6 +147,7 @@ model Order {
   photos       Photo[]
   items        OrderItem[]
   routeStop    RouteStop?
+  earning      DeliveryEarning?
 
   @@index([status])
   @@index([floristId])
@@ -284,4 +286,36 @@ model RouteStop {
 
   @@unique([routeId, position])
   @@index([routeId])
+}
+
+/// What a driver earned for one delivery, written the moment it lands.
+///
+/// A ledger row, not a calculation. Pay has to be a fact recorded at the
+/// time: recomputing it later means a change to the rate card silently
+/// rewrites what someone was already paid, and a driver who finds last
+/// month's total has moved stops trusting any of it. The rate used is
+/// copied in alongside the amount so an old row can always be explained.
+model DeliveryEarning {
+  id      String @id @default(cuid())
+  orderId String @unique
+  order   Order  @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  driverId String
+  driver   Employee @relation(fields: [driverId], references: [id], onDelete: Cascade)
+
+  /// "ROUTE" when it came from a route's own share, "SOLO" for a lone drop.
+  source     String
+  amountAed  Float
+  /// Road distance this delivery was paid for.
+  distanceM  Int
+  rates      Json
+
+  /// When it was delivered — what every report groups by.
+  deliveredAt DateTime @db.Timestamptz(3)
+  /// Whether it made its delivery window. Null when the customer never
+  /// chose one, so those are left out of the score instead of counting as
+  /// late — a default deadline is not a missed promise.
+  onTime      Boolean?
+
+  @@index([driverId, deliveredAt])
 }

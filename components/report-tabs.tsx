@@ -6,7 +6,8 @@ import { cn } from "@/lib/cn";
 
 const TABS = [
   { href: "/ops/reports/florists", label: "Florists" },
-  { href: "/ops/reports/drivers", label: "Drivers" },
+  { href: "/ops/reports/drivers/earnings", label: "Earnings" },
+  { href: "/ops/reports/drivers", label: "Reliability" },
 ];
 
 export function ReportTabs() {
@@ -15,7 +16,13 @@ export function ReportTabs() {
   return (
     <nav className="flex gap-2">
       {TABS.map((tab) => {
-        const active = pathname.startsWith(tab.href);
+        // Longest match wins: /ops/reports/drivers is a prefix of
+        // /ops/reports/drivers/earnings, so a plain startsWith would light
+        // up both tabs at once.
+        const active =
+          TABS.filter((t) => pathname.startsWith(t.href)).sort(
+            (a, b) => b.href.length - a.href.length
+          )[0]?.href === tab.href;
         return (
           <Link
             key={tab.href}

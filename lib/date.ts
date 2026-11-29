@@ -87,6 +87,18 @@ export function addDays(d: Date, n: number) {
   return new Date(d.getTime() + n * 24 * 60 * 60 * 1000);
 }
 
+/**
+ * Dubai midnight on the Monday of whichever week `d` falls in.
+ *
+ * Monday because that's the start of the UAE working week — a weekly
+ * earnings total that split across a Friday would read as two bad weeks
+ * instead of one normal one.
+ */
+export function startOfWeek(d: Date) {
+  const day = startOfDay(d);
+  return addDays(day, -((dubaiDayOfWeek(day) + 6) % 7));
+}
+
 export function startOfMonth(d: Date) {
   const dubai = toDubaiWallClock(d);
   return new Date(Date.UTC(dubai.getUTCFullYear(), dubai.getUTCMonth(), 1) - DUBAI_OFFSET_MS);
