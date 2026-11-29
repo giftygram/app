@@ -34,9 +34,16 @@ function latLng(p: Point) {
 /**
  * Works out the best order to visit `stops` in, and how far each leg is.
  *
- * The round trip back to the shop is requested deliberately. The return isn't
- * paid for, but it is driven, and the pay engine needs it to show the driver
- * what they actually keep after fuel.
+ * Ends at the stop furthest from the start rather than looping back to the
+ * shop. Asking Google for a round trip gets a shorter *total* — it finishes
+ * by sweeping home through whatever is nearest — but that puts the closest
+ * deliveries last, which is wrong twice over: a drop 300m from the shop ends
+ * up driven to at the end of the day, and the earliest time windows get
+ * served last. Going outward costs a little more distance and is the right
+ * shape for a delivery run.
+ *
+ * The drive home is still measured, because the driver burns fuel on it even
+ * though it isn't paid for.
  *
  * Google omits distanceMeters on a zero-length leg — two orders in the same
  * building — so a missing value means nought metres, not an error.
@@ -49,14 +56,26 @@ export async function optimiseRoute(stops: Point[], from?: Point): Promise<Route
   if (stops.length === 0) {
     return { ok: true, route: { order: [], legDistancesM: [], returnDistanceM: 0, durationS: 0 } };
   }
+  if (stops.length === 1) {
+    return single(stops[0], shop, key);
+  }
+
+  // End at whatever is furthest out as the crow flies — close enough to pick
+  // the right end point, and it costs no API call. Google then orders
+  // everything in between.
+  const farthest = stops.reduce(
+    (best, p, i) => (crowDistanceM(shop, p) > best.d ? { i, d: crowDistanceM(shop, p) } : best),
+    { i: 0, d: -1 }
+  ).i;
+  const middleIdx = stops.map((_, i) => i).filter((i) => i !== farthest);
 
   const body = {
     origin: latLng(shop),
-    destination: latLng(shop),
-    intermediates: stops.map(latLng),
+    destination: latLng(stops[farthest]),
+    intermediates: middleIdx.map((i) => latLng(stops[i])),
     travelMode: "DRIVE",
     // Only worth asking Google to reorder when there is something to reorder.
-    ...(stops.length > 1 ? { optimizeWaypointOrder: true } : {}),
+    ...(middleIdx.length > 1 ? { optimizeWaypointOrder: true } : {}),
   };
 
   let data: {
@@ -90,22 +109,73 @@ export async function optimiseRoute(stops: Point[], from?: Point): Promise<Route
   const route = data.routes?.[0];
   if (!route?.legs?.length) return { ok: false, reason: "no-route" };
 
-  // legs are shop -> stop -> stop -> ... -> shop, so there is always one more
-  // leg than there are stops; the last one is the drive home.
-  const legs = route.legs.map((l) => l.distanceMeters ?? 0);
-  const legDistancesM = legs.slice(0, stops.length);
-  const returnDistanceM = legs[legs.length - 1] ?? 0;
-  const order = route.optimizedIntermediateWaypointIndex ?? stops.map((_, i) => i);
+  // legs run start -> intermediate -> ... -> destination, so there is exactly
+  // one leg per stop once the destination is counted as the last stop.
+  const legDistancesM = route.legs.map((l) => l.distanceMeters ?? 0);
+  // Google reorders only the intermediates, so map its answer back to the
+  // caller's indexes and put the destination on the end.
+  const optimised = route.optimizedIntermediateWaypointIndex ?? middleIdx.map((_, i) => i);
+  const order = [...optimised.map((i) => middleIdx[i]), farthest];
+
+  const homeM = await legHomeM(stops[farthest], shop, key);
 
   return {
     ok: true,
     route: {
       order,
       legDistancesM,
-      returnDistanceM,
+      returnDistanceM: homeM,
       durationS: Math.round(parseFloat(route.duration ?? "0")),
     },
   };
+}
+
+/** Straight-line metres — only ever used to pick which stop is furthest out. */
+function crowDistanceM(a: Point, b: Point) {
+  const R = 6_371_000;
+  const dLat = ((b.latitude - a.latitude) * Math.PI) / 180;
+  const dLng = ((b.longitude - a.longitude) * Math.PI) / 180;
+  const lat1 = (a.latitude * Math.PI) / 180;
+  const lat2 = (b.latitude * Math.PI) / 180;
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(h));
+}
+
+/** One point to another, for the unpaid drive home. */
+async function legHomeM(from: Point, to: Point, key: string): Promise<number> {
+  try {
+    const res = await fetch(ROUTES_URL, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Goog-Api-Key": key,
+        "X-Goog-FieldMask": "routes.distanceMeters",
+      },
+      body: JSON.stringify({ origin: latLng(from), destination: latLng(to), travelMode: "DRIVE" }),
+      cache: "no-store",
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+    });
+    const data = await res.json();
+    return data.routes?.[0]?.distanceMeters ?? 0;
+  } catch {
+    return 0;
+  }
+}
+
+/** A lone stop: out and back, no ordering to do. */
+async function single(stop: Point, shop: Point, key: string): Promise<RouteOutcome> {
+  const out = await legHomeM(shop, stop, key);
+  return {
+    ok: true,
+    route: { order: [0], legDistancesM: [out], returnDistanceM: out, durationS: 0 },
+  };
+}
+
+/** Road distance between any two points. */
+export async function distanceBetween(from: Point, to: Point): Promise<number> {
+  const key = process.env.GOOGLE_MAPS_API_KEY;
+  if (!key) return 0;
+  return legHomeM(from, to, key);
 }
 
 /** Driving distance from the shop to one place, for a lone delivery. */

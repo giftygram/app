@@ -2,7 +2,7 @@ import Link from "next/link";
 import { db } from "@/lib/db";
 import { requireOpsAccess } from "@/lib/auth";
 import { isFullOperations } from "@/lib/roles";
-import { routeCandidates, FAR_STOP_M } from "@/lib/routes";
+import { routeCandidates, FAR_STOP_M, MAX_SLOTS_PER_ROUTE, slotRank } from "@/lib/routes";
 import { buildRouteAction } from "@/app/actions/routes";
 import { formatAed, priceSolo } from "@/lib/driverPay";
 import { addDays, formatDateLabel, fromDateParam, startOfDay, toDateParam } from "@/lib/date";
@@ -129,6 +129,7 @@ export default async function RoutesPage(props: PageProps<"/ops/routes">) {
             date={toDateParam(selectedDate)}
             action={buildRouteAction}
             farThresholdM={FAR_STOP_M}
+            maxSlots={MAX_SLOTS_PER_ROUTE}
             orders={candidates.map((c) => ({
               id: c.id,
               orderNumber: c.orderNumber,
@@ -138,6 +139,7 @@ export default async function RoutesPage(props: PageProps<"/ops/routes">) {
               slot: c.deliveryTimeSlot,
               soloDistanceM: c.soloDistanceM,
               soloPayAed: c.soloDistanceM !== null ? priceSolo(c.soloDistanceM).totalAed : null,
+              slotRank: slotRank(c.deliveryTimeSlot),
             }))}
           />
         )}

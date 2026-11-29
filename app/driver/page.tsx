@@ -12,7 +12,12 @@ import { priceSolo, formatAed } from "@/lib/driverPay";
 export default async function DriverQueuePage() {
   const session = await requireRole("DRIVER");
 
-  const [toDo, doneToday] = await Promise.all([
+  const [routes, toDo, doneToday] = await Promise.all([
+    db.route.findMany({
+      where: { driverId: session.employeeId, status: "ASSIGNED", date: { gte: startOfDay(new Date()) } },
+      include: { stops: { select: { payAed: true, order: { select: { status: true } } } } },
+      orderBy: { date: "asc" },
+    }),
     db.order.findMany({
       where: { driverId: session.employeeId, status: { in: ["ASSIGNED_DRIVER", "OUT_FOR_DELIVERY"] } },
       include: { photos: { where: { type: "BOUQUET" }, orderBy: { createdAt: "desc" }, take: 1 } },
@@ -35,6 +40,31 @@ export default async function DriverQueuePage() {
 
   return (
     <div className="flex flex-col gap-8">
+      {routes.map((route) => {
+        const done = route.stops.filter((s) => s.order.status === "DELIVERED").length;
+        return (
+          <Link
+            key={route.id}
+            href={`/driver/routes/${route.id}`}
+            className="rounded-2xl border border-brand bg-brand-soft/30 px-4 py-3 hover:opacity-90"
+          >
+            <div className="flex items-center justify-between gap-3">
+              <p className="text-sm font-semibold text-foreground">
+                Your route — {route.stops.length} stops
+              </p>
+              <span className="shrink-0 text-base font-semibold text-foreground">
+                {formatAed(route.payTotalAed)}
+              </span>
+            </div>
+            <p className="mt-0.5 text-xs text-muted">
+              {(route.totalDistanceM / 1000).toFixed(1)} km ·{" "}
+              {done > 0 ? `${done} of ${route.stops.length} delivered` : "not started"} · tap for the
+              stop order
+            </p>
+          </Link>
+        );
+      })}
+
       {assignedPay !== null && (
         <div className="rounded-2xl border border-line bg-surface px-4 py-3">
           <p className="text-xs text-muted">Assigned to you right now</p>

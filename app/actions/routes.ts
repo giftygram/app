@@ -21,8 +21,11 @@ export async function buildRouteAction(formData: FormData) {
 
   const orderIds = formData.getAll("orderId").map(String).filter(Boolean);
   const date = fromDateParam(String(formData.get("date") ?? "") || undefined);
+  // The two-window limit is a guard rail, not a law — Operations can
+  // deliberately override it when they know the run works.
+  const allowManySlots = formData.get("allowManySlots") === "on";
 
-  const outcome = await buildRoute(orderIds, date);
+  const outcome = await buildRoute(orderIds, date, allowManySlots);
   if (!outcome.ok) throw new Error(outcome.error);
 
   revalidatePath("/ops/routes");

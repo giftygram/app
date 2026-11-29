@@ -13,6 +13,8 @@ export type BuildableOrder = {
   slot: string | null;
   soloDistanceM: number | null;
   soloPayAed: number | null;
+  /** Position of this order's window in the day, for sorting. */
+  slotRank: number;
 };
 
 /**
@@ -34,22 +36,32 @@ export function RouteBuilder({
   date,
   action,
   farThresholdM,
+  maxSlots,
 }: {
   orders: BuildableOrder[];
   date: string;
   action: (formData: FormData) => void | Promise<void>;
   farThresholdM: number;
+  maxSlots: number;
 }) {
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [pending, startTransition] = useTransition();
 
+  // Grouped by delivery window, then by area inside it. The window comes
+  // first because it is the hard constraint: two of them in a run is the
+  // limit, and mixing three guarantees one is served late.
   const groups = useMemo(() => {
-    const byArea = new Map<string, BuildableOrder[]>();
+    const bySlot = new Map<string, BuildableOrder[]>();
     for (const o of orders) {
-      const key = (o.area ?? "No area").trim() || "No area";
-      byArea.set(key, [...(byArea.get(key) ?? []), o]);
+      const key = o.slot ?? "No window chosen";
+      bySlot.set(key, [...(bySlot.get(key) ?? []), o]);
     }
-    return [...byArea.entries()].sort((a, b) => b[1].length - a[1].length);
+    return [...bySlot.entries()]
+      .sort((a, b) => (a[1][0].slotRank ?? 99) - (b[1][0].slotRank ?? 99))
+      .map(([slot, list]) => [
+        slot,
+        [...list].sort((a, b) => (a.area ?? "").localeCompare(b.area ?? "")),
+      ] as const);
   }, [orders]);
 
   const toggle = (id: string) =>
@@ -73,6 +85,8 @@ export function RouteBuilder({
   const farChosen = chosen.filter(
     (o) => o.soloDistanceM !== null && o.soloDistanceM > farThresholdM
   );
+  const chosenSlots = [...new Set(chosen.map((o) => o.slot ?? "No window chosen"))];
+  const tooManySlots = chosenSlots.length > maxSlots;
 
   return (
     <form
@@ -95,7 +109,10 @@ export function RouteBuilder({
               <span className="text-sm font-semibold text-foreground">
                 {area}{" "}
                 <span className="font-normal text-muted">
-                  ({list.length} {list.length === 1 ? "order" : "orders"})
+                  ({list.length} {list.length === 1 ? "order" : "orders"}
+                  {[...new Set(list.map((o) => o.area).filter(Boolean))].length > 0 &&
+                    ` · ${[...new Set(list.map((o) => o.area).filter(Boolean))].slice(0, 3).join(", ")}`}
+                  )
                 </span>
               </span>
               <span className="shrink-0 text-xs font-semibold text-brand">
@@ -151,6 +168,21 @@ export function RouteBuilder({
       })}
 
       <div className="sticky bottom-3 rounded-2xl border border-line bg-surface p-4 shadow-lg">
+        {tooManySlots && (
+          <div className="mb-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2">
+            <p className="text-xs font-semibold text-amber-900">
+              ⚠ {chosenSlots.length} delivery windows selected — {chosenSlots.join(", ")}
+            </p>
+            <p className="mt-0.5 text-xs text-amber-900">
+              One of them will be served late. Split the run, or tick below if this one genuinely
+              works.
+            </p>
+            <label className="mt-1.5 flex items-center gap-2 text-xs font-medium text-amber-900">
+              <input type="checkbox" name="allowManySlots" className="h-3.5 w-3.5" />
+              Build it anyway
+            </label>
+          </div>
+        )}
         {farChosen.length > 0 && (
           <p className="mb-2 text-xs font-semibold text-amber-700">
             ⚠ {farChosen.length} stop{farChosen.length === 1 ? " is" : "s are"} over{" "}
@@ -166,7 +198,9 @@ export function RouteBuilder({
             <p className="text-xs text-muted">
               {chosen.length === 0
                 ? "Pick the orders that should go out together."
-                : `${formatAed(soloSum)} if sent separately — the route will cost less.`}
+                : `${formatAed(soloSum)} if sent separately — the route will cost less.${
+                    chosenSlots.length > 1 ? ` ${chosenSlots.length} windows, served in order.` : ""
+                  }`}
             </p>
           </div>
           <button
