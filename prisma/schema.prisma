@@ -22,6 +22,7 @@ model Employee {
 
   floristOrders Order[]       @relation("FloristOrders")
   driverOrders  Order[]       @relation("DriverOrders")
+  driverRoutes  Route[]       @relation("DriverRoutes")
   statusEvents  StatusEvent[]
 }
 
@@ -144,6 +145,7 @@ model Order {
   statusEvents StatusEvent[]
   photos       Photo[]
   items        OrderItem[]
+  routeStop    RouteStop?
 
   @@index([status])
   @@index([floristId])
@@ -225,4 +227,61 @@ model Photo {
 
   @@index([orderId])
   @@index([orderItemId])
+}
+
+/// A batch of deliveries one driver takes out together.
+///
+/// Exists because nine drops around Al Barsha, Business Bay and Mirdif is one
+/// job, not nine — paying each as if it started from the shop would roughly
+/// triple what it costs. The stops are ordered by Google, the distances are
+/// real road distances, and the pay is worked out from the chain.
+model Route {
+  id        String   @id @default(cuid())
+  /// Delivery day this route is for, as Dubai midnight.
+  date      DateTime @db.Timestamptz(3)
+  /// "DRAFT" until it's handed to someone, then "ASSIGNED".
+  status    String   @default("DRAFT")
+
+  driverId String?
+  driver   Employee? @relation("DriverRoutes", fields: [driverId], references: [id])
+
+  /// Paid distance: the chain from the shop through every stop. The drive
+  /// home is held separately because it is driven but not paid for.
+  totalDistanceM  Int
+  returnDistanceM Int   @default(0)
+  durationS       Int   @default(0)
+  /// What the driver is owed for the whole run, in AED.
+  payTotalAed     Float
+  /// The rates as they stood when this route was built. Snapshotted so
+  /// changing the rate card never rewrites what someone was already paid.
+  rateSnapshot    Json
+
+  createdAt  DateTime  @default(now()) @db.Timestamptz(3)
+  assignedAt DateTime? @db.Timestamptz(3)
+
+  stops RouteStop[]
+
+  @@index([date])
+  @@index([driverId])
+}
+
+/// One delivery's place in a route.
+model RouteStop {
+  id      String @id @default(cuid())
+  routeId String
+  route   Route  @relation(fields: [routeId], references: [id], onDelete: Cascade)
+  /// An order belongs to at most one route, so it can never be paid twice.
+  orderId String @unique
+  order   Order  @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  /// Visiting order, from Google's optimisation. 0 is the first drop.
+  position Int
+  /// The drive that *arrives* at this stop. These sum to the route's paid
+  /// distance exactly, which is what makes the per-order pay add up.
+  legDistanceM Int
+  /// This stop's share of the route pay, in AED.
+  payAed       Float
+
+  @@unique([routeId, position])
+  @@index([routeId])
 }

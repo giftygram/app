@@ -36,9 +36,15 @@ export default async function OpsLayout({ children }: LayoutProps<"/ops">) {
         <Link href="/ops" className="font-medium text-foreground hover:text-brand">
           Orders
         </Link>
-        {/* Both are Operations-only, and both pages enforce that themselves —
-            hiding them here just keeps Service & sales from walking into a
-            redirect. */}
+        {/* Service & sales can see routes — answering "where is my order" often
+            means knowing which run it's on — but the page itself only lets
+            full Operations build or assign one. */}
+        <Link href="/ops/routes" className="font-medium text-muted hover:text-brand">
+          Routes
+        </Link>
+        {/* Team and Reports are Operations-only, and both pages enforce that
+            themselves — hiding them here just keeps Service & sales from
+            walking into a redirect. */}
         {fullOps && (
           <>
             <Link href="/ops/employees" className="font-medium text-muted hover:text-brand">
