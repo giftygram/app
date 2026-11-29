@@ -84,6 +84,12 @@ model Order {
   locationLabel     String?
   locationAt        DateTime? @db.Timestamptz(3)
 
+  /// Road distance from the shop to this order, in metres. Stored rather
+  /// than fetched on demand: Operations needs the earning figure on screen
+  /// before assigning, and a Google round trip per order per page view would
+  /// be both slow and pointless — roads don't move.
+  soloDistanceM     Int?
+
   cardMessage      String?
   occasion         String?
   deadlineAt       DateTime? @db.Timestamptz(3)

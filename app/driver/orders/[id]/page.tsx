@@ -14,6 +14,7 @@ import { SubmitButton } from "@/components/submit-button";
 import { MarkFailedForm } from "@/components/mark-failed-form";
 import { StatusChip } from "@/components/status-chip";
 import { bouquetPhotoUrls } from "@/lib/bouquetPhotos";
+import { DeliveryEarning } from "@/components/delivery-earning";
 import { ContactActions } from "@/components/contact-actions";
 import { ZoomablePhoto } from "@/components/zoomable-photo";
 import type { OrderStatus } from "@/lib/status";
@@ -59,6 +60,8 @@ export default async function DriverOrderPage(props: PageProps<"/driver/orders/[
           </p>
         </div>
       )}
+
+      <DeliveryEarning soloDistanceM={order.soloDistanceM} />
 
       <div className="rounded-2xl border border-line bg-surface p-4 flex flex-col gap-3">
         <Row label="Recipient" value={order.recipientName} />

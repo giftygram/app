@@ -1,6 +1,7 @@
 import { db } from "@/lib/db";
 import { parseMapLink } from "@/lib/mapsLink";
 import { geocodeAddress, isRoutablePrecision } from "@/lib/geocode";
+import { distanceFromShop } from "@/lib/routing";
 
 /**
  * Works out where one order actually is, and records it.
@@ -102,7 +103,7 @@ export async function locateOrder(order: LocatableOrder): Promise<LocateOutcome>
   };
 }
 
-function save(
+async function save(
   id: string,
   data: {
     latitude: number;
@@ -112,7 +113,16 @@ function save(
     locationLabel: string;
   }
 ) {
-  return db.order.update({ where: { id }, data: { ...data, locationAt: new Date() } });
+  await db.order.update({ where: { id }, data: { ...data, locationAt: new Date() } });
+
+  // Measure the drive from the shop now, while we're already here. Only for
+  // points good enough to pay against — measuring from the middle of an
+  // emirate would produce a confident, wrong number on an earnings screen.
+  if (!isRoutablePrecision(data.locationPrecision)) return;
+  const distanceM = await distanceFromShop({ latitude: data.latitude, longitude: data.longitude });
+  if (distanceM !== null) {
+    await db.order.update({ where: { id }, data: { soloDistanceM: distanceM } });
+  }
 }
 
 /**

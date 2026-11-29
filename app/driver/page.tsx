@@ -6,6 +6,8 @@ import { StatusChip } from "@/components/status-chip";
 import { isOverdue, isDueSoon, type OrderStatus } from "@/lib/status";
 import { formatDeliveryWindow, startOfDay } from "@/lib/date";
 import { cn } from "@/lib/cn";
+import { DeliveryEarning } from "@/components/delivery-earning";
+import { priceSolo, formatAed } from "@/lib/driverPay";
 
 export default async function DriverQueuePage() {
   const session = await requireRole("DRIVER");
@@ -23,8 +25,31 @@ export default async function DriverQueuePage() {
     }),
   ]);
 
+  // What the work currently on their screen is worth, each order priced
+  // alone. Null when none of them has been measured yet, so the driver sees
+  // nothing rather than a confident zero.
+  const measured = toDo.filter((o) => o.soloDistanceM !== null);
+  const assignedPay = measured.length
+    ? measured.reduce((sum, o) => sum + priceSolo(o.soloDistanceM!).totalAed, 0)
+    : null;
+
   return (
     <div className="flex flex-col gap-8">
+      {assignedPay !== null && (
+        <div className="rounded-2xl border border-line bg-surface px-4 py-3">
+          <p className="text-xs text-muted">Assigned to you right now</p>
+          <p className="text-lg font-semibold text-foreground">
+            {formatAed(assignedPay)}
+            <span className="ml-2 text-sm font-normal text-muted">
+              across {toDo.length} {toDo.length === 1 ? "delivery" : "deliveries"}
+            </span>
+          </p>
+          <p className="mt-0.5 text-xs text-muted">
+            Each priced on its own. Grouped into a route, the route total is what gets paid.
+          </p>
+        </div>
+      )}
+
       <section className="flex flex-col gap-3">
         <h2 className="text-sm font-semibold text-muted uppercase tracking-wide">
           To deliver ({toDo.length})
@@ -78,6 +103,11 @@ export default async function DriverQueuePage() {
                   )}
                   {!overdue && dueSoon && (
                     <p className="text-xs font-semibold text-amber-600 mt-1">Due soon</p>
+                  )}
+                  {order.soloDistanceM !== null && (
+                    <p className="mt-1 text-xs font-semibold text-emerald-700">
+                      <DeliveryEarning soloDistanceM={order.soloDistanceM} compact />
+                    </p>
                   )}
                 </div>
               </Link>

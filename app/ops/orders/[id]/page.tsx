@@ -45,6 +45,7 @@ import { isFullOperations } from "@/lib/roles";
 import { canAttachCourier } from "@/lib/dispatchReady";
 import { bouquetSlots } from "@/lib/bouquetPhotos";
 import { LocationStatus } from "@/components/location-status";
+import { DeliveryEarning } from "@/components/delivery-earning";
 import { formatDeliveryWindow, formatDubaiDateTime, formatDubaiTime } from "@/lib/date";
 import {
   driverDeliveryLinkMessage,
@@ -364,6 +365,10 @@ export default async function OrderDetailPage(props: PageProps<"/ops/orders/[id]
         </div>
         <div>
           <p className="text-xs text-muted mb-1.5">Driver</p>
+          {/* Before the assign controls on purpose: the cost of sending this
+              one on its own is the thing that decides whether to send it now
+              or hold it for a route. */}
+          <DeliveryEarning soloDistanceM={order.soloDistanceM} className="mb-3" />
 
           {/* Persists regardless of status — once a courier is assigned,
               Operations can always see who and (for outside couriers) reach
