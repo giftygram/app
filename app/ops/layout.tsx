@@ -42,6 +42,9 @@ export default async function OpsLayout({ children }: LayoutProps<"/ops">) {
         <Link href="/ops/routes" className="font-medium text-muted hover:text-brand">
           Routes
         </Link>
+        <Link href="/ops/drivers" className="font-medium text-muted hover:text-brand">
+          Drivers
+        </Link>
         {/* Team and Reports are Operations-only, and both pages enforce that
             themselves — hiding them here just keeps Service & sales from
             walking into a redirect. */}
