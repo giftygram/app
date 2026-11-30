@@ -2,13 +2,29 @@ import Link from "next/link";
 import { db } from "@/lib/db";
 import { requireOpsAccess } from "@/lib/auth";
 import { isFullOperations } from "@/lib/roles";
-import { routeCandidates, FAR_STOP_M, MAX_SLOTS_PER_ROUTE, slotRank } from "@/lib/routes";
+import {
+  routeCandidates,
+  unroutedForDay,
+  FAR_STOP_M,
+  MAX_SLOTS_PER_ROUTE,
+  slotRank,
+  type Unrouted,
+} from "@/lib/routes";
 import { suggestRoutes } from "@/lib/routeSuggest";
 import { buildRouteAction } from "@/app/actions/routes";
 import { formatAed, priceSolo } from "@/lib/driverPay";
-import { addDays, formatDateLabel, fromDateParam, startOfDay, toDateParam } from "@/lib/date";
+import {
+  addDays,
+  formatDateLabel,
+  formatDeliveryWindow,
+  fromDateParam,
+  startOfDay,
+  toDateParam,
+} from "@/lib/date";
 import { DateNav } from "@/components/date-nav";
 import { RouteBuilder } from "@/components/route-builder";
+import { StatusChip } from "@/components/status-chip";
+import { type OrderStatus } from "@/lib/status";
 import { cn } from "@/lib/cn";
 
 export default async function RoutesPage(props: PageProps<"/ops/routes">) {
@@ -22,8 +38,9 @@ export default async function RoutesPage(props: PageProps<"/ops/routes">) {
   const dayEnd = addDays(selectedDate, 1);
   const today = startOfDay(new Date());
 
-  const [candidates, routes] = await Promise.all([
+  const [candidates, unrouted, routes] = await Promise.all([
     routeCandidates(selectedDate, dayEnd),
+    unroutedForDay(selectedDate, dayEnd),
     db.route.findMany({
       where: { date: { gte: selectedDate, lt: dayEnd } },
       include: {
@@ -33,6 +50,13 @@ export default async function RoutesPage(props: PageProps<"/ops/routes">) {
       orderBy: { createdAt: "asc" },
     }),
   ]);
+
+  // A missing pin is a job for Operations, but only on an order still waiting
+  // to go out. One already with a driver isn't waiting to be routed, so it
+  // belongs in the second list even without a pin — flagged there, not filed
+  // under work that needs doing before the day can be planned.
+  const needsPin = unrouted.filter((o) => o.needsPin && o.handledBy === null);
+  const elsewhere = unrouted.filter((o) => o.handledBy !== null);
 
   const drivers = await db.employee.findMany({
     where: { role: "DRIVER", active: true },
@@ -94,12 +118,8 @@ export default async function RoutesPage(props: PageProps<"/ops/routes">) {
             Ready to be routed ({candidates.length})
           </h3>
           <p className="mt-0.5 text-xs text-muted">
-            Active orders for this day that are on the map and not yet with a courier. Anything
-            still needing a pin is on the{" "}
-            <Link href="/ops?status=needspin" className="text-brand hover:underline">
-              Needs pin
-            </Link>{" "}
-            list.
+            Active orders for this day that are on the map and not yet with a courier. Everything
+            else for the day is listed at the bottom of this page.
           </p>
         </div>
 
@@ -156,11 +176,103 @@ export default async function RoutesPage(props: PageProps<"/ops/routes">) {
         )}
       </section>
 
+      {needsPin.length > 0 && (
+        <section className="flex flex-col gap-3">
+          <div>
+            <h3 className="text-sm font-semibold text-red-700">
+              These orders need a pin location ({needsPin.length})
+            </h3>
+            <p className="mt-0.5 text-xs text-muted">
+              Not on a route and can&apos;t go on one — we couldn&apos;t place these from the written
+              address, or only matched the area, so there is no way to work out the driving or the
+              pay. Open one and paste the customer&apos;s Google Maps pin into the address box.
+            </p>
+          </div>
+          <div className="flex flex-col gap-2">
+            {needsPin.map((o) => (
+              <UnroutedRow key={o.id} order={o} />
+            ))}
+          </div>
+        </section>
+      )}
+
+      {elsewhere.length > 0 && (
+        <section className="flex flex-col gap-3">
+          <div>
+            <h3 className="text-sm font-semibold text-foreground">
+              Not on a route — already with someone ({elsewhere.length})
+            </h3>
+            <p className="mt-0.5 text-xs text-muted">
+              Out of the builder because they&apos;re someone else&apos;s to deliver. Here so the
+              day adds up.
+            </p>
+          </div>
+          <div className="flex flex-col gap-2">
+            {elsewhere.map((o) => (
+              <UnroutedRow key={o.id} order={o} />
+            ))}
+          </div>
+        </section>
+      )}
+
       {drivers.length === 0 && (
         <p className={cn("text-xs text-muted")}>
           No active drivers yet — add one under Team before assigning a route.
         </p>
       )}
     </div>
+  );
+}
+
+function UnroutedRow({ order: o }: { order: Unrouted }) {
+  // Customers sometimes paste a whole Google Maps URL into the address box.
+  // Printing 200 unbroken characters tells Operations nothing and stretches
+  // the page past the width of a phone; that there is a link is the useful
+  // part, because it usually means a pin can be read straight off it.
+  const address = o.deliveryAddress.trim();
+  const pastedLink = /^https?:\/\//i.test(address);
+
+  return (
+    <Link
+      href={`/ops/orders/${o.id}`}
+      className={cn(
+        "block rounded-xl border bg-surface px-3.5 py-2.5 transition-colors hover:border-brand",
+        o.needsPin && !o.handledBy ? "border-red-300" : "border-line"
+      )}
+    >
+      <div className="flex items-start justify-between gap-3">
+        {/* w-0 flex-1, not min-w-0: a truncated nowrap line still counts at
+            its full width when the browser works out how narrow the row may
+            be, so one pasted URL in an address stretched the whole page
+            wider than a phone. Starting the column at zero and letting it
+            grow into the space left is what actually holds the line. */}
+        <div className="w-0 flex-1">
+          <p className="truncate text-sm font-semibold text-foreground">
+            <span className="font-mono">{o.orderNumber}</span>
+            <span className="font-normal text-muted"> · {o.deliveryArea ?? "no area"}</span>
+          </p>
+          <p className="truncate text-xs text-muted">
+            {o.recipientName} —{" "}
+            {pastedLink ? "a Google Maps link was pasted as the address" : address}
+          </p>
+          <p className="text-xs text-muted">
+            {o.deadlineAt
+              ? formatDeliveryWindow(o.deadlineAt, o.deliveryTimeSlot)
+              : "No delivery date"}
+          </p>
+        </div>
+        <div className="max-w-[45%] shrink-0 text-right">
+          <StatusChip status={o.status as OrderStatus} />
+          {o.handledBy ? (
+            <p className="mt-1 truncate text-xs text-muted">with {o.handledBy}</p>
+          ) : (
+            <p className="mt-1 text-xs font-semibold text-red-700">Add a pin →</p>
+          )}
+          {o.needsPin && o.handledBy && (
+            <p className="mt-0.5 text-xs font-semibold text-amber-700">no pin</p>
+          )}
+        </div>
+      </div>
+    </Link>
   );
 }
