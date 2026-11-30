@@ -3,6 +3,7 @@ import { db } from "@/lib/db";
 import { requireOpsAccess } from "@/lib/auth";
 import { isFullOperations } from "@/lib/roles";
 import { routeCandidates, FAR_STOP_M, MAX_SLOTS_PER_ROUTE, slotRank } from "@/lib/routes";
+import { suggestRoutes } from "@/lib/routeSuggest";
 import { buildRouteAction } from "@/app/actions/routes";
 import { formatAed, priceSolo } from "@/lib/driverPay";
 import { addDays, formatDateLabel, fromDateParam, startOfDay, toDateParam } from "@/lib/date";
@@ -130,6 +131,16 @@ export default async function RoutesPage(props: PageProps<"/ops/routes">) {
             action={buildRouteAction}
             farThresholdM={FAR_STOP_M}
             maxSlots={MAX_SLOTS_PER_ROUTE}
+            runs={suggestRoutes(candidates).map((s) => ({
+              key: s.key,
+              orderIds: s.stops.map((st) => st.id),
+              areas: s.areas,
+              slots: s.slots,
+              estDistanceM: s.estDistanceM,
+              estPayAed: s.estPayAed,
+              soloPayAed: s.soloPayAed,
+              farRun: s.farRun,
+            }))}
             orders={candidates.map((c) => ({
               id: c.id,
               orderNumber: c.orderNumber,
