@@ -63,7 +63,7 @@ async function main() {
     const legs = picks.map(([, m], i) => (i === 0 ? m : Math.max(800, Math.round(m * 0.18))));
     const pay = drops === 1
       ? priceSolo(legs[0])
-      : priceRun(legs, { shopDistancesM: picks.map(([, m]) => m), returnDistanceM: picks[picks.length - 1][1] });
+      : priceRun(legs, { returnDistanceM: picks[picks.length - 1][1] });
 
     // Out on the road from mid-morning, roughly 25 minutes a drop.
     const startHour = 9 + (back % 2);
@@ -129,7 +129,65 @@ async function main() {
   for (const c of chunk(earningRows, 200)) await db.deliveryEarning.createMany({ data: c });
   for (const c of chunk(eventRows, 300)) await db.statusEvent.createMany({ data: c });
 
+  // Today is left part-done on purpose, so the Drivers tracking board has a
+  // driver mid-round to show: some dropped, one in the van, two not picked
+  // up yet, and one already past its window.
+  const live: [string, number, string, number][] = [
+    ["JVC", 1_200, "DELIVERED", 9],
+    ["Al Barsha", 8_400, "DELIVERED", 10],
+    ["Business Bay", 14_800, "OUT_FOR_DELIVERY", 11],
+    ["Mirdif", 31_500, "ASSIGNED_DRIVER", 12],
+    ["Deira", 24_000, "ASSIGNED_DRIVER", 15],
+  ];
+  const liveOrders: Prisma.OrderCreateManyInput[] = [];
+  const liveEarnings: Prisma.DeliveryEarningCreateManyInput[] = [];
+  const liveEvents: Prisma.StatusEventCreateManyInput[] = [];
+
+  for (const [i, [area, shopM, status, dueHour]] of live.entries()) {
+    n++;
+    const id = `zzdemo_live_${i}`;
+    const slot = DELIVERY_TIME_WINDOWS.find((w) => w.endMin / 60 === dueHour) ?? DELIVERY_TIME_WINDOWS[0];
+    const deadline = new Date(today.getTime() + slot.endMin * 60_000);
+    const pay = priceSolo(shopM);
+    liveOrders.push({
+      id,
+      orderNumber: `${PREFIX}-LIVE-${i + 1}`,
+      trackingToken: `zzdemolive${i}${Math.random().toString(36).slice(2, 8)}`,
+      source: "WHATSAPP",
+      status,
+      recipientName: `Demo recipient ${area}`,
+      recipientPhone: "0500000000",
+      deliveryAddress: `Demo address, ${area}`,
+      deliveryArea: area,
+      soloDistanceM: shopM,
+      driverId: driver.id,
+      deadlineAt: deadline,
+      deliveryTimeSlot: slot.label,
+      createdAt: today,
+      updatedAt: new Date(today.getTime() + (dueHour - 1) * 3600_000),
+    });
+    if (status === "DELIVERED") {
+      const at = new Date(today.getTime() + (dueHour - 1) * 3600_000);
+      liveEarnings.push({
+        orderId: id, driverId: driver.id, source: "SOLO",
+        amountAed: pay.totalAed, distanceM: shopM, rates: { ...DRIVER_RATES },
+        deliveredAt: at, onTime: at <= deadline,
+      });
+      liveEvents.push({ orderId: id, fromStatus: "OUT_FOR_DELIVERY", toStatus: "DELIVERED", employeeId: driver.id, createdAt: at });
+    }
+    if (status !== "ASSIGNED_DRIVER") {
+      liveEvents.push({
+        orderId: id, fromStatus: "ASSIGNED_DRIVER", toStatus: "OUT_FOR_DELIVERY",
+        employeeId: driver.id, createdAt: new Date(today.getTime() + 8.5 * 3600_000),
+      });
+    }
+  }
+  await db.order.createMany({ data: liveOrders });
+  await db.deliveryEarning.createMany({ data: liveEarnings });
+  await db.statusEvent.createMany({ data: liveEvents });
+
   console.log(`created "${DRIVER_NAME}" (PIN 4321)`);
+  console.log(`  plus ${live.length} live deliveries today: 2 dropped, 1 on the road, 2 waiting`);
   console.log(`  ${n} deliveries over 90 days, ${Math.round(totalPaid)} AED total`);
 }
 

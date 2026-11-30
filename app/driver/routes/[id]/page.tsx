@@ -46,12 +46,6 @@ export default async function DriverRoutePage(props: PageProps<"/driver/routes/[
   const earned = done.reduce((sum, s) => sum + s.payAed, 0);
   const km = route.totalDistanceM / 1000;
 
-  // Each stop pays for its own distance from the shop. Showing that distance
-  // next to the money is what lets a driver check their pay against a map;
-  // the leg between two stops explains nothing about what they were paid.
-  const rates = route.rateSnapshot as { perOrderAed: number; perKmRouteAed: number; perKmSoloAed: number };
-  const perKm = route.stops.length > 1 ? rates.perKmRouteAed : rates.perKmSoloAed;
-  const paidKmFor = (payAed: number) => (perKm > 0 ? (payAed - rates.perOrderAed) / perKm : 0);
 
   return (
     <div className="flex flex-col gap-5">
@@ -94,7 +88,7 @@ export default async function DriverRoutePage(props: PageProps<"/driver/routes/[
             Next ({remaining.length})
           </h2>
           {remaining.map((stop, i) => (
-            <StopCard key={stop.id} stop={stop} highlight={i === 0} paidKm={paidKmFor(stop.payAed)} />
+            <StopCard key={stop.id} stop={stop} highlight={i === 0} />
           ))}
         </section>
       )}
@@ -120,9 +114,7 @@ export default async function DriverRoutePage(props: PageProps<"/driver/routes/[
 function StopCard({
   stop,
   highlight,
-  paidKm,
 }: {
-  paidKm: number;
   stop: {
     position: number;
     payAed: number;
@@ -159,7 +151,9 @@ function StopCard({
         </div>
         <div className="shrink-0 text-right">
           <p className="text-base font-semibold text-foreground">{formatAed(stop.payAed)}</p>
-          <p className="text-xs text-muted">{paidKm.toFixed(1)} km from shop</p>
+          <p className="text-xs text-muted">
+            {(stop.legDistanceM / 1000).toFixed(1)} km{stop.position === 0 ? " from shop" : " from the last stop"}
+          </p>
           <div className="mt-1">
             <StatusChip status={o.status as OrderStatus} />
           </div>

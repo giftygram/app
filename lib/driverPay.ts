@@ -64,28 +64,23 @@ const round = (n: number) => Math.round(n * 100) / 100;
  * *arrives* at that stop. Those set the route's total distance, and so the
  * total pay.
  *
- * What each *stop* is paid is a separate question, and two earlier answers
- * were wrong.
+ * Each stop is paid for the drive that *arrives* at it: the first stop for
+ * the run out from the shop, every stop after it for the hop from the one
+ * before. 10 AED a drop plus 0.6 per km of that leg. The route total is
+ * therefore the chain the van actually drives, and the parts sum to it
+ * exactly because they are the parts.
  *
- * Charging each stop for its arriving leg made a JVC order 300m from the
- * shop cost 20 AED whenever the route happened to come home through it and
- * 10 AED when it didn't — the same delivery, the same work, double the
- * price, decided by nothing but visiting order.
+ * This failed once before, for a reason that no longer exists. Routes used
+ * to loop back to the shop, which put the nearest stop *last* — so a JVC
+ * order 300m away inherited a 17km leg from the far stop before it and cost
+ * 20 AED instead of 10. Routes now run outward, shop to the nearest stop
+ * and on to the furthest, so the short leg belongs to the near delivery
+ * again (see lib/routing.ts).
  *
- * Sharing out a pool of the chain distance fixed that but underpaid
- * everything: a 31km delivery came to 22 AED, because the pool was the
- * chain the van drove and three deliveries had to divide it. The driver
- * still took that order 31km across Dubai.
- *
- * So when `shopDistancesM` is given, each stop is simply paid for its own
- * distance from the shop: 10 AED plus 0.6 per km to that customer. A 31km
- * drop is 29 AED on a route of three or a route of nine, and a JVC drop is
- * 10 AED either way. The driver can check their own pay against a map, and
- * the route total is the sum of the deliveries rather than a figure that
- * moves with who else happens to be on the van.
- *
- * `legDistancesM` still sets `totalDistanceM` and the fuel estimate, which
- * are about the driving rather than the pay.
+ * Paying each stop for its own distance from the shop instead was tried in
+ * between and double-counts: on three stops 20, 24 and 31km out the van
+ * drives one 37km chain, not 76km, so the shop would pay for distance
+ * nobody drove.
  */
 export function priceRun(
   legDistancesM: number[],
@@ -97,12 +92,6 @@ export function priceRun(
      * drive home actually is.
      */
     returnDistanceM?: number;
-    /**
-     * Each stop's own road distance from the shop, in the same order as
-     * `legDistancesM`. Pays each delivery for how far away it actually is,
-     * rather than for where it landed in the driving order.
-     */
-    shopDistancesM?: number[];
     rates?: Rates;
   } = {}
 ): RoutePay {
@@ -113,13 +102,7 @@ export function priceRun(
 
   const totalDistanceM = legDistancesM.reduce((a, b) => a + b, 0);
 
-  // The distance each stop is paid for: its own run out from the shop where
-  // that is known, otherwise the leg that arrives at it.
-  const shop = options.shopDistancesM;
-  const paidDistancesM =
-    shop && shop.length === stopCount && shop.some((d) => d > 0) ? shop : legDistancesM;
-
-  const perStop: PayLine[] = paidDistancesM.map((distanceM) => {
+  const perStop: PayLine[] = legDistancesM.map((distanceM) => {
     const distanceAed = round(distanceM * perKmM);
     return {
       distanceM,

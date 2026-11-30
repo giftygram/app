@@ -58,11 +58,10 @@ export async function recordDeliveryEarning(orderId: string): Promise<void> {
     const amountAed = fromRoute
       ? fromRoute.payAed
       : priceSolo(order.soloDistanceM ?? 0).totalAed;
-    // The km recorded beside the money is the km the money was paid for —
-    // this delivery's own distance from the shop, on a route or alone. The
-    // leg between two stops would pair a figure with an amount that was
-    // never calculated from it.
-    const distanceM = order.soloDistanceM ?? fromRoute?.legDistanceM ?? 0;
+    // The km recorded beside the money is the km the money was paid for: on
+    // a route that is the leg arriving at this stop, alone it is the run out
+    // from the shop.
+    const distanceM = fromRoute ? fromRoute.legDistanceM : (order.soloDistanceM ?? 0);
 
     await db.deliveryEarning.create({
       data: {

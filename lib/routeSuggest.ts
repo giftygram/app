@@ -209,13 +209,21 @@ function splitRun(stops: Pin[], linkM: number = LINK_M): Pin[][] {
   return out;
 }
 
-/** Rough chain length: shop to the nearest, then always on to the nearest left. */
-function estimateChainM(stops: Pin[]): number {
+/**
+ * Rough chain: shop to the nearest stop, then always on to the nearest one
+ * left. Returns a leg per stop in visiting order, which is the shape the
+ * pay is worked out from — each stop paid for the drive that reaches it.
+ *
+ * Nearest-first because that is how the real route runs: Google is given
+ * the shop as origin and the furthest stop as destination, so the van heads
+ * outward rather than looping home.
+ */
+function estimateLegsM(stops: Pin[]): number[] {
   const shop = shopLocation();
-  if (!shop || stops.length === 0) return 0;
+  if (!shop || stops.length === 0) return [];
   const left = [...stops];
   let at: { latitude: number; longitude: number } = shop;
-  let total = 0;
+  const legs: number[] = [];
   while (left.length) {
     let best = 0;
     let bestD = Infinity;
@@ -226,24 +234,19 @@ function estimateChainM(stops: Pin[]): number {
         best = i;
       }
     });
-    total += bestD;
+    legs.push(Math.round(bestD * ROAD_FACTOR));
     at = left[best];
     left.splice(best, 1);
   }
-  return Math.round(total * ROAD_FACTOR);
+  return legs;
 }
 
 function price(stops: Pin[]): Pick<Suggestion, "estDistanceM" | "estPayAed" | "soloPayAed"> {
-  const estDistanceM = estimateChainM(stops);
-  // Pay comes from each stop's own distance from the shop, so this is the
-  // real figure rather than an estimate wherever those distances have been
-  // measured — the chain length only drives the "about X km" line and the
-  // legs are along for the ride.
-  const legs = stops.map((s) => s.outM);
-  const pay =
-    stops.length === 1
-      ? priceSolo(stops[0].outM)
-      : priceRun(legs, { shopDistancesM: stops.map((s) => s.outM) });
+  const legs = estimateLegsM(stops);
+  const estDistanceM = legs.reduce((a, b) => a + b, 0);
+  // Straight-line legs scaled for roads, so this is an estimate. The built
+  // route is priced the same way on Google's real distances.
+  const pay = stops.length === 1 ? priceSolo(stops[0].outM) : priceRun(legs);
   return {
     estDistanceM,
     estPayAed: Math.round(pay.totalAed),

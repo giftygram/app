@@ -47,12 +47,6 @@ export default async function RouteDetailPage(props: PageProps<"/ops/routes/[id]
   const drivenKm = (route.totalDistanceM + route.returnDistanceM) / 1000;
   const mins = Math.round(route.durationS / 60);
   const distanceAed = route.stops.reduce((sum, s) => sum + (s.payAed - rates.perOrderAed), 0);
-  // Each delivery is paid for its own distance from the shop, so the km the
-  // pay is based on is not the km the van drives. Recovering it from the
-  // stored pay rather than re-reading the orders keeps the breakdown and the
-  // figure the driver was actually paid in step for good.
-  const paidKm = perKm > 0 ? distanceAed / perKm : 0;
-  const paidKmFor = (payAed: number) => (perKm > 0 ? (payAed - rates.perOrderAed) / perKm : 0);
 
   return (
     <div className="flex flex-col gap-6 pb-10">
@@ -66,7 +60,7 @@ export default async function RouteDetailPage(props: PageProps<"/ops/routes/[id]
               {route.stops.length} {route.stops.length === 1 ? "delivery" : "deliveries"}
             </h2>
             <p className="mt-0.5 text-sm text-muted">
-              {km.toFixed(1)} km of driving · {mins} min · {drivenKm.toFixed(1)} km including the
+              {km.toFixed(1)} km paid · {mins} min · {drivenKm.toFixed(1)} km driven including the
               way back
             </p>
           </div>
@@ -82,14 +76,13 @@ export default async function RouteDetailPage(props: PageProps<"/ops/routes/[id]
           <p className="text-2xl font-semibold text-foreground">{formatAed(route.payTotalAed)}</p>
         </div>
         <p className="mt-1 text-xs text-muted">
-          {paidKm.toFixed(1)} km of deliveries × {perKm} AED = {distanceAed.toFixed(1)} AED, plus{" "}
+          {km.toFixed(1)} km × {perKm} AED = {distanceAed.toFixed(1)} AED, plus{" "}
           {route.stops.length} × {rates.perOrderAed} AED a drop ={" "}
           {route.stops.length * rates.perOrderAed} AED.
         </p>
         <p className="mt-1 text-xs text-muted">
-          Every delivery is paid for its own distance from the shop, so being third on the van
-          instead of first never changes what an order pays. That is why this differs from the{" "}
-          {km.toFixed(1)} km actually driven.
+          Each stop is paid for the drive that reaches it — the shop to the first stop, then stop
+          to stop — so the stops add up to the {km.toFixed(1)} km chain. The drive back is unpaid.
         </p>
         <p className="mt-1 text-xs text-muted">
           Priced at the rates in force when this route was built, so later rate changes
@@ -121,7 +114,7 @@ export default async function RouteDetailPage(props: PageProps<"/ops/routes/[id]
               <div className="shrink-0 text-right">
                 <p className="text-sm font-semibold text-foreground">{formatAed(stop.payAed)}</p>
                 <p className="text-xs text-muted">
-                  {paidKmFor(stop.payAed).toFixed(1)} km from shop
+                  {(stop.legDistanceM / 1000).toFixed(1)} km{stop.position === 0 ? " from shop" : " from the last stop"}
                 </p>
                 <div className="mt-1">
                   <StatusChip status={stop.order.status as OrderStatus} />

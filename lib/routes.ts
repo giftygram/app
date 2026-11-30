@@ -2,7 +2,7 @@ import { db } from "@/lib/db";
 import { ACTIVE_STATUSES } from "@/lib/status";
 import { DELIVERY_TIME_WINDOWS } from "@/lib/date";
 import { DRIVER_RATES, priceRun } from "@/lib/driverPay";
-import { optimiseRoute, distanceBetween, distanceFromShop } from "@/lib/routing";
+import { optimiseRoute, distanceBetween } from "@/lib/routing";
 import { isRoutablePrecision, shopLocation } from "@/lib/geocode";
 
 /**
@@ -180,23 +180,10 @@ export async function buildRoute(
   // The unpaid drive home, from wherever the run ends.
   const returnDistanceM = await distanceBetween(cursor, shop);
 
-  // Each delivery is paid for its own distance from the shop, not for where
-  // it landed in the driving order — see priceRun. An order that has never
-  // been measured is measured now: leaving it at zero would pay the driver
-  // nothing but the flat fee for a delivery that might be halfway to Ajman.
-  const shopDistancesM = await Promise.all(
-    visitOrder.map(async (i) => {
-      const o = orders[i];
-      if (o.soloDistanceM !== null) return o.soloDistanceM;
-      const measured = await distanceFromShop({ latitude: o.latitude!, longitude: o.longitude! });
-      if (measured !== null) {
-        await db.order.update({ where: { id: o.id }, data: { soloDistanceM: measured } });
-      }
-      return measured ?? 0;
-    })
-  );
-
-  const pay = priceRun(legDistancesM, { returnDistanceM, shopDistancesM });
+  // Each stop is paid for the leg that arrives at it — shop to the first,
+  // then stop to stop. These are Google's own driving distances in visiting
+  // order, so the parts add up to the chain the van drives.
+  const pay = priceRun(legDistancesM, { returnDistanceM });
 
   const route = await db.route.create({
     data: {
