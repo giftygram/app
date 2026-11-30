@@ -64,17 +64,28 @@ const round = (n: number) => Math.round(n * 100) / 100;
  * *arrives* at that stop. Those set the route's total distance, and so the
  * total pay.
  *
- * How that total is *split* between stops is a separate question, and the
- * obvious answer is wrong. Charging each stop for its arriving leg made a
- * JVC order 300m from the shop cost 20 AED whenever the route happened to
- * come home through it, and 10 AED when it didn't — the same delivery, the
- * same work, double the price, decided by nothing but visiting order.
+ * What each *stop* is paid is a separate question, and two earlier answers
+ * were wrong.
  *
- * So when `shopDistancesM` is given, the distance pay is split in proportion
- * to how far each delivery is from the shop. A JVC drop is cheap because it
- * is near, a Mirdif drop dear because it is far, whichever order they happen
- * to be driven in. The pool being split is unchanged, so the route total is
- * identical either way and the parts still sum to it exactly.
+ * Charging each stop for its arriving leg made a JVC order 300m from the
+ * shop cost 20 AED whenever the route happened to come home through it and
+ * 10 AED when it didn't — the same delivery, the same work, double the
+ * price, decided by nothing but visiting order.
+ *
+ * Sharing out a pool of the chain distance fixed that but underpaid
+ * everything: a 31km delivery came to 22 AED, because the pool was the
+ * chain the van drove and three deliveries had to divide it. The driver
+ * still took that order 31km across Dubai.
+ *
+ * So when `shopDistancesM` is given, each stop is simply paid for its own
+ * distance from the shop: 10 AED plus 0.6 per km to that customer. A 31km
+ * drop is 29 AED on a route of three or a route of nine, and a JVC drop is
+ * 10 AED either way. The driver can check their own pay against a map, and
+ * the route total is the sum of the deliveries rather than a figure that
+ * moves with who else happens to be on the van.
+ *
+ * `legDistancesM` still sets `totalDistanceM` and the fuel estimate, which
+ * are about the driving rather than the pay.
  */
 export function priceRun(
   legDistancesM: number[],
@@ -88,8 +99,8 @@ export function priceRun(
     returnDistanceM?: number;
     /**
      * Each stop's own road distance from the shop, in the same order as
-     * `legDistancesM`. Splits the distance pay by how far away each delivery
-     * actually is rather than by where it landed in the driving order.
+     * `legDistancesM`. Pays each delivery for how far away it actually is,
+     * rather than for where it landed in the driving order.
      */
     shopDistancesM?: number[];
     rates?: Rates;
@@ -101,33 +112,22 @@ export function priceRun(
   const perKmM = perKmAed / 1000;
 
   const totalDistanceM = legDistancesM.reduce((a, b) => a + b, 0);
-  const poolAed = round(totalDistanceM * perKmM);
 
-  const weights = options.shopDistancesM;
-  const weightTotal = weights?.reduce((a, b) => a + b, 0) ?? 0;
-  // Fall back to the arriving leg when there is nothing to weigh by — no
-  // shop distances, or every stop is at the shop's door.
-  const shares =
-    weights && weights.length === stopCount && weightTotal > 0
-      ? weights.map((w) => (w / weightTotal) * poolAed)
-      : legDistancesM.map((d) => d * perKmM);
+  // The distance each stop is paid for: its own run out from the shop where
+  // that is known, otherwise the leg that arrives at it.
+  const shop = options.shopDistancesM;
+  const paidDistancesM =
+    shop && shop.length === stopCount && shop.some((d) => d > 0) ? shop : legDistancesM;
 
-  const rounded = shares.map(round);
-  // Proportional shares don't land on whole fils. Put the difference on the
-  // largest share, so the parts still add up to the route total exactly
-  // rather than drifting a fil or two away from it.
-  const drift = round(poolAed - rounded.reduce((a, b) => a + b, 0));
-  if (drift !== 0 && rounded.length > 0) {
-    const biggest = rounded.indexOf(Math.max(...rounded));
-    rounded[biggest] = round(rounded[biggest] + drift);
-  }
-
-  const perStop: PayLine[] = legDistancesM.map((distanceM, i) => ({
-    distanceM,
-    distanceAed: rounded[i],
-    orderAed: rates.perOrderAed,
-    totalAed: round(rounded[i] + rates.perOrderAed),
-  }));
+  const perStop: PayLine[] = paidDistancesM.map((distanceM) => {
+    const distanceAed = round(distanceM * perKmM);
+    return {
+      distanceM,
+      distanceAed,
+      orderAed: rates.perOrderAed,
+      totalAed: round(distanceAed + rates.perOrderAed),
+    };
+  });
   const returnDistanceM =
     options.returnDistanceM ?? (stopCount === 1 ? legDistancesM[0] : 0);
   // Summed from the lines rather than recomputed, so the figure the driver

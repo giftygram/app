@@ -235,9 +235,11 @@ function estimateChainM(stops: Pin[]): number {
 
 function price(stops: Pin[]): Pick<Suggestion, "estDistanceM" | "estPayAed" | "soloPayAed"> {
   const estDistanceM = estimateChainM(stops);
-  // Spread the estimated chain over the stops the way the real pricing does,
-  // so this figure is comparable to the one that lands on the built route.
-  const legs = stops.map(() => Math.round(estDistanceM / Math.max(1, stops.length)));
+  // Pay comes from each stop's own distance from the shop, so this is the
+  // real figure rather than an estimate wherever those distances have been
+  // measured — the chain length only drives the "about X km" line and the
+  // legs are along for the ride.
+  const legs = stops.map((s) => s.outM);
   const pay =
     stops.length === 1
       ? priceSolo(stops[0].outM)

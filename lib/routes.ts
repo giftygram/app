@@ -2,7 +2,7 @@ import { db } from "@/lib/db";
 import { ACTIVE_STATUSES } from "@/lib/status";
 import { DELIVERY_TIME_WINDOWS } from "@/lib/date";
 import { DRIVER_RATES, priceRun } from "@/lib/driverPay";
-import { optimiseRoute, distanceBetween } from "@/lib/routing";
+import { optimiseRoute, distanceBetween, distanceFromShop } from "@/lib/routing";
 import { isRoutablePrecision, shopLocation } from "@/lib/geocode";
 
 /**
@@ -180,12 +180,23 @@ export async function buildRoute(
   // The unpaid drive home, from wherever the run ends.
   const returnDistanceM = await distanceBetween(cursor, shop);
 
-  // Split the distance pay by how far each delivery is from the shop, not by
-  // where it landed in the driving order — see priceRun.
-  const pay = priceRun(legDistancesM, {
-    returnDistanceM,
-    shopDistancesM: visitOrder.map((i) => orders[i].soloDistanceM ?? 0),
-  });
+  // Each delivery is paid for its own distance from the shop, not for where
+  // it landed in the driving order — see priceRun. An order that has never
+  // been measured is measured now: leaving it at zero would pay the driver
+  // nothing but the flat fee for a delivery that might be halfway to Ajman.
+  const shopDistancesM = await Promise.all(
+    visitOrder.map(async (i) => {
+      const o = orders[i];
+      if (o.soloDistanceM !== null) return o.soloDistanceM;
+      const measured = await distanceFromShop({ latitude: o.latitude!, longitude: o.longitude! });
+      if (measured !== null) {
+        await db.order.update({ where: { id: o.id }, data: { soloDistanceM: measured } });
+      }
+      return measured ?? 0;
+    })
+  );
+
+  const pay = priceRun(legDistancesM, { returnDistanceM, shopDistancesM });
 
   const route = await db.route.create({
     data: {
