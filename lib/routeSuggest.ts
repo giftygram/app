@@ -19,8 +19,11 @@ import { slotRank, FAR_STOP_M } from "@/lib/routes";
  *   2. A finished run has a ceiling on how wide it is, because linking
  *      chains: stops each 15km from the next would otherwise span the
  *      country as one group.
- *   3. Only then the window rule — a run may cross one window boundary, and
- *      only where the same place is being served either side of it.
+ *   3. Only then the window rule — one delivery window per run, always. A
+ *      run that crosses a window boundary is two sweeps stitched together,
+ *      with the second starting wherever the first ended instead of at the
+ *      shop, and that is what sent a van 41km back for a JVC drop 900
+ *      metres from the door.
  *
  * No Google calls: this runs on every page load and only has to be good
  * enough to propose. Real distances come from the Routes API when a
