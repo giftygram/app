@@ -7,7 +7,7 @@ import { assignRouteAction, deleteRouteAction } from "@/app/actions/routes";
 import { AssignSelect } from "@/components/assign-select";
 import { ConfirmSubmit } from "@/components/confirm-submit";
 import { StatusChip } from "@/components/status-chip";
-import { formatAed } from "@/lib/driverPay";
+import { paidDistanceM, formatAed } from "@/lib/driverPay";
 import { formatDeliveryWindow } from "@/lib/date";
 import { type OrderStatus } from "@/lib/status";
 
@@ -47,6 +47,12 @@ export default async function RouteDetailPage(props: PageProps<"/ops/routes/[id]
   const drivenKm = (route.totalDistanceM + route.returnDistanceM) / 1000;
   const mins = Math.round(route.durationS / 60);
   const distanceAed = route.stops.reduce((sum, s) => sum + (s.payAed - rates.perOrderAed), 0);
+  // What each stop is actually paid for, against what the van drove to reach
+  // it. They only differ where the route doubled back past a delivery worth
+  // less than the detour — which is Operations' signal that the run is the
+  // wrong shape, not the driver's problem and not the customer's.
+  const paidKm = route.stops.reduce((sum, s) => sum + paidDistanceM(s.payAed, rates), 0) / 1000;
+  const detourKm = Math.max(0, km - paidKm);
 
   return (
     <div className="flex flex-col gap-6 pb-10">
@@ -60,9 +66,16 @@ export default async function RouteDetailPage(props: PageProps<"/ops/routes/[id]
               {route.stops.length} {route.stops.length === 1 ? "delivery" : "deliveries"}
             </h2>
             <p className="mt-0.5 text-sm text-muted">
-              {km.toFixed(1)} km paid · {mins} min · {drivenKm.toFixed(1)} km driven including the
-              way back
+              {paidKm.toFixed(1)} km paid · {mins} min · {drivenKm.toFixed(1)} km driven including
+              the way back
             </p>
+            {detourKm > 1 && (
+              <p className="mt-1 text-xs font-semibold text-amber-700">
+                {detourKm.toFixed(1)} km of this run doubles back past a delivery worth less than
+                the detour, so it isn&apos;t charged to any drop. Splitting it would cost the same
+                and arrive sooner.
+              </p>
+            )}
           </div>
           <span className="shrink-0 rounded-full border border-line px-2.5 py-1 text-xs font-semibold text-muted">
             {route.status === "ASSIGNED" ? "Assigned" : "Draft"}
@@ -113,9 +126,11 @@ export default async function RouteDetailPage(props: PageProps<"/ops/routes/[id]
               </div>
               <div className="shrink-0 text-right">
                 <p className="text-sm font-semibold text-foreground">{formatAed(stop.payAed)}</p>
-                <p className="text-xs text-muted">
-                  {(stop.legDistanceM / 1000).toFixed(1)} km{stop.position === 0 ? " from shop" : " from the last stop"}
-                </p>
+                <StopDistance
+                  legM={stop.legDistanceM}
+                  paidM={paidDistanceM(stop.payAed, rates)}
+                  first={stop.position === 0}
+                />
                 <div className="mt-1">
                   <StatusChip status={stop.order.status as OrderStatus} />
                 </div>
@@ -175,5 +190,28 @@ export default async function RouteDetailPage(props: PageProps<"/ops/routes/[id]
         </section>
       )}
     </div>
+  );
+}
+
+
+/**
+ * What this stop is paid for, and what the van really drove to get here.
+ *
+ * Usually one number. Two only when the route doubled back for a delivery
+ * that isn't worth the detour, and then it says so plainly rather than
+ * quietly showing a figure the pay doesn't match.
+ */
+function StopDistance({ legM, paidM, first }: { legM: number; paidM: number; first: boolean }) {
+  const from = first ? " from the shop" : " from the last stop";
+  if (legM - paidM <= 500) {
+    return <p className="text-xs text-muted">{(legM / 1000).toFixed(1)} km{from}</p>;
+  }
+  return (
+    <>
+      <p className="text-xs text-muted">paid as {(paidM / 1000).toFixed(1)} km</p>
+      <p className="text-xs text-amber-700">
+        {(legM / 1000).toFixed(1)} km driven{from}
+      </p>
+    </>
   );
 }

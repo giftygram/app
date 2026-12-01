@@ -34,13 +34,23 @@ function latLng(p: Point) {
 /**
  * Works out the best order to visit `stops` in, and how far each leg is.
  *
- * Ends at the stop furthest from the start rather than looping back to the
- * shop. Asking Google for a round trip gets a shorter *total* — it finishes
- * by sweeping home through whatever is nearest — but that puts the closest
+ * Ends at the stop furthest from the shop rather than looping back to it.
+ * Asking Google for a round trip gets a shorter *total* — it finishes by
+ * sweeping home through whatever is nearest — but that puts the closest
  * deliveries last, which is wrong twice over: a drop 300m from the shop ends
  * up driven to at the end of the day, and the earliest time windows get
  * served last. Going outward costs a little more distance and is the right
  * shape for a delivery run.
+ *
+ * `from` moves the *start* when a run is built one time window at a time:
+ * the next window carries on from wherever the last one ended. It does not
+ * move the far end. Measuring "furthest out" from the cursor instead of from
+ * the shop is what produced a real route that ran 23km out, 38km further out
+ * to Al Qusais, and then 41km back to a JVC delivery 900 metres from the
+ * shop: from a cursor sitting out at Al Qusais, the JVC drop genuinely *is*
+ * the furthest thing away, so it was chosen as the point to finish at. The
+ * far end is a fact about the day, not about where the van happens to be
+ * standing, so it is always measured from the shop.
  *
  * The drive home is still measured, because the driver burns fuel on it even
  * though it isn't paid for.
@@ -51,18 +61,19 @@ function latLng(p: Point) {
 export async function optimiseRoute(stops: Point[], from?: Point): Promise<RouteOutcome> {
   const key = process.env.GOOGLE_MAPS_API_KEY;
   if (!key) return { ok: false, reason: "no-key" };
-  const shop = from ?? shopLocation();
-  if (!shop) return { ok: false, reason: "no-shop" };
+  const shop = shopLocation() ?? from;
+  const origin = from ?? shop;
+  if (!shop || !origin) return { ok: false, reason: "no-shop" };
   if (stops.length === 0) {
     return { ok: true, route: { order: [], legDistancesM: [], returnDistanceM: 0, durationS: 0 } };
   }
   if (stops.length === 1) {
-    return single(stops[0], shop, key);
+    return single(stops[0], origin, key);
   }
 
-  // End at whatever is furthest out as the crow flies — close enough to pick
-  // the right end point, and it costs no API call. Google then orders
-  // everything in between.
+  // End at whatever is furthest from the shop as the crow flies — close
+  // enough to pick the right end point, and it costs no API call. Google then
+  // orders everything in between.
   const farthest = stops.reduce(
     (best, p, i) => (crowDistanceM(shop, p) > best.d ? { i, d: crowDistanceM(shop, p) } : best),
     { i: 0, d: -1 }
@@ -70,7 +81,7 @@ export async function optimiseRoute(stops: Point[], from?: Point): Promise<Route
   const middleIdx = stops.map((_, i) => i).filter((i) => i !== farthest);
 
   const body = {
-    origin: latLng(shop),
+    origin: latLng(origin),
     destination: latLng(stops[farthest]),
     intermediates: middleIdx.map((i) => latLng(stops[i])),
     travelMode: "DRIVE",
@@ -130,8 +141,12 @@ export async function optimiseRoute(stops: Point[], from?: Point): Promise<Route
   };
 }
 
-/** Straight-line metres — only ever used to pick which stop is furthest out. */
-function crowDistanceM(a: Point, b: Point) {
+/**
+ * Straight-line metres. Used to pick which stop is furthest out, and as a
+ * floor under a distance Google wouldn't give us — never as a price on its
+ * own, because it is what turns a 32km drive to Mirdif into "21km".
+ */
+export function crowDistanceM(a: Point, b: Point) {
   const R = 6_371_000;
   const dLat = ((b.latitude - a.latitude) * Math.PI) / 180;
   const dLng = ((b.longitude - a.longitude) * Math.PI) / 180;

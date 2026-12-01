@@ -218,12 +218,12 @@ function splitRun(stops: Pin[], linkM: number = LINK_M): Pin[][] {
  * the shop as origin and the furthest stop as destination, so the van heads
  * outward rather than looping home.
  */
-function estimateLegsM(stops: Pin[]): number[] {
+function estimateLegsM(stops: Pin[]): { stop: Pin; legM: number }[] {
   const shop = shopLocation();
   if (!shop || stops.length === 0) return [];
   const left = [...stops];
   let at: { latitude: number; longitude: number } = shop;
-  const legs: number[] = [];
+  const chain: { stop: Pin; legM: number }[] = [];
   while (left.length) {
     let best = 0;
     let bestD = Infinity;
@@ -234,19 +234,24 @@ function estimateLegsM(stops: Pin[]): number[] {
         best = i;
       }
     });
-    legs.push(Math.round(bestD * ROAD_FACTOR));
+    chain.push({ stop: left[best], legM: Math.round(bestD * ROAD_FACTOR) });
     at = left[best];
     left.splice(best, 1);
   }
-  return legs;
+  return chain;
 }
 
 function price(stops: Pin[]): Pick<Suggestion, "estDistanceM" | "estPayAed" | "soloPayAed"> {
-  const legs = estimateLegsM(stops);
+  const chain = estimateLegsM(stops);
+  const legs = chain.map((c) => c.legM);
   const estDistanceM = legs.reduce((a, b) => a + b, 0);
   // Straight-line legs scaled for roads, so this is an estimate. The built
-  // route is priced the same way on Google's real distances.
-  const pay = stops.length === 1 ? priceSolo(stops[0].outM) : priceRun(legs);
+  // route is priced the same way on Google's real distances — including the
+  // ceiling, so what the suggestion promises is what the route will cost.
+  const pay =
+    stops.length === 1
+      ? priceSolo(stops[0].outM)
+      : priceRun(legs, { soloDistancesM: chain.map((c) => c.stop.outM) });
   return {
     estDistanceM,
     estPayAed: Math.round(pay.totalAed),
@@ -270,12 +275,15 @@ const unpin = (p: Pin): Stop => ({
 /**
  * Builds the suggested runs for a day's candidates.
  *
- * Clusters by geography first, then merges a run with the next window's only
- * where the two actually overlap on the map — the case the two-window rule
- * exists for: the same corner of town, served either side of a boundary.
- * Runs in different places never merge just because their windows are
- * adjacent, which is what produced the Abu Dhabi + Ajman + Al Ain
- * suggestion.
+ * One delivery window per run, clustered by geography inside it.
+ *
+ * Runs used to be allowed to absorb the next window's where the two
+ * overlapped on the map. That is given up deliberately. The saving was real
+ * but small, and the cost was not: a two-window run is two sweeps stitched
+ * together, the second starting wherever the first ended rather than at the
+ * shop, and that is what sent a van 41km back for a JVC drop 900 metres from
+ * the door. A run that leaves the shop, goes outward and stops is worth more
+ * than the few dirhams the merge saved.
  */
 export function suggestRoutes(all: Stop[]): Suggestion[] {
   const byWindow = new Map<string, Pin[]>();
@@ -295,44 +303,19 @@ export function suggestRoutes(all: Stop[]): Suggestion[] {
 
   for (let wi = 0; wi < perWindow.length; wi++) {
     for (const group of perWindow[wi].runs) {
-      let merged = group.filter((s) => !used.has(s));
-      if (merged.length === 0) continue;
+      const run = group.filter((s) => !used.has(s));
+      if (run.length === 0) continue;
 
-      // Only the next window, and only a run in the same place. Windows must
-      // be next to each other in the day, or the run spans nine hours and
-      // something gets served late.
-      const next = perWindow[wi + 1];
-      const adjacent =
-        next &&
-        Math.abs(slotRank(nullish(perWindow[wi].window)) - slotRank(nullish(next.window))) === 1;
-      if (adjacent) {
-        for (const other of next.runs) {
-          const free = other.filter((s) => !used.has(s));
-          if (free.length === 0) continue;
-          const candidate = [...merged, ...free];
-          const overlaps = free.some((f) =>
-            merged.some((m) => crowM(f, m) <= linkFor(f, m, LINK_M))
-          );
-          if (
-            overlaps &&
-            candidate.length <= capFor(candidate) &&
-            spreadOf(candidate) <= spreadBudget(candidate)
-          ) {
-            merged = candidate;
-          }
-        }
-      }
-
-      merged.forEach((s) => used.add(s));
+      run.forEach((s) => used.add(s));
       suggestions.push({
-        key: merged.map((s) => s.id).join("_"),
-        stops: merged.map(unpin),
-        areas: areasOf(merged),
-        slots: [...new Set(merged.map((s) => s.deliveryTimeSlot ?? "No window"))].sort(
+        key: run.map((s) => s.id).join("_"),
+        stops: run.map(unpin),
+        areas: areasOf(run),
+        slots: [...new Set(run.map((s) => s.deliveryTimeSlot ?? "No window"))].sort(
           (a, b) => slotRank(a === "No window" ? null : a) - slotRank(b === "No window" ? null : b)
         ),
-        farRun: isFar(merged),
-        ...price(merged),
+        farRun: isFar(run),
+        ...price(run),
       });
     }
   }

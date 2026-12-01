@@ -1,5 +1,5 @@
 import { db } from "@/lib/db";
-import { DRIVER_RATES, priceSolo } from "@/lib/driverPay";
+import { DRIVER_RATES, priceSolo, paidDistanceM } from "@/lib/driverPay";
 
 /**
  * Recording and reporting what drivers earn.
@@ -58,10 +58,18 @@ export async function recordDeliveryEarning(orderId: string): Promise<void> {
     const amountAed = fromRoute
       ? fromRoute.payAed
       : priceSolo(order.soloDistanceM ?? 0).totalAed;
-    // The km recorded beside the money is the km the money was paid for: on
-    // a route that is the leg arriving at this stop, alone it is the run out
-    // from the shop.
-    const distanceM = fromRoute ? fromRoute.legDistanceM : (order.soloDistanceM ?? 0);
+    // The km recorded beside the money is the km the money was paid for —
+    // which on a route is not always the leg that arrives at the stop. A stop
+    // is never charged more than the delivery is worth on its own, so where
+    // the route doubled back the pay was worked out from less than was
+    // driven. Writing the leg here would put a distance in the ledger that
+    // the amount beside it can't be reconciled to.
+    const distanceM = fromRoute
+      ? paidDistanceM(
+          fromRoute.payAed,
+          { ...DRIVER_RATES, ...(fromRoute.route.rateSnapshot as Partial<typeof DRIVER_RATES>) }
+        )
+      : (order.soloDistanceM ?? 0);
 
     await db.deliveryEarning.create({
       data: {

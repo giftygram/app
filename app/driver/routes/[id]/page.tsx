@@ -2,7 +2,7 @@ import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { db } from "@/lib/db";
 import { requireRole } from "@/lib/auth";
-import { formatAed } from "@/lib/driverPay";
+import { paidDistanceM, formatAed, DRIVER_RATES } from "@/lib/driverPay";
 import { formatDeliveryWindow } from "@/lib/date";
 import { StatusChip } from "@/components/status-chip";
 import { normalizePhone } from "@/lib/whatsapp";
@@ -41,6 +41,9 @@ export default async function DriverRoutePage(props: PageProps<"/driver/routes/[
   if (!route) notFound();
   if (route.driverId !== session.employeeId) redirect("/driver");
 
+  // The rate card as it stood when this route was built, so a stop's paid
+  // distance reads back the same months later even if the rates have moved.
+  const rates = { ...DRIVER_RATES, ...(route.rateSnapshot as Partial<typeof DRIVER_RATES>) };
   const done = route.stops.filter((s) => s.order.status === "DELIVERED");
   const remaining = route.stops.filter((s) => s.order.status !== "DELIVERED");
   const earned = done.reduce((sum, s) => sum + s.payAed, 0);
@@ -88,7 +91,7 @@ export default async function DriverRoutePage(props: PageProps<"/driver/routes/[
             Next ({remaining.length})
           </h2>
           {remaining.map((stop, i) => (
-            <StopCard key={stop.id} stop={stop} highlight={i === 0} />
+            <StopCard key={stop.id} stop={stop} rates={rates} highlight={i === 0} />
           ))}
         </section>
       )}
@@ -113,8 +116,10 @@ export default async function DriverRoutePage(props: PageProps<"/driver/routes/[
 
 function StopCard({
   stop,
+  rates,
   highlight,
 }: {
+  rates: typeof DRIVER_RATES;
   stop: {
     position: number;
     payAed: number;
@@ -151,9 +156,11 @@ function StopCard({
         </div>
         <div className="shrink-0 text-right">
           <p className="text-base font-semibold text-foreground">{formatAed(stop.payAed)}</p>
-          <p className="text-xs text-muted">
-            {(stop.legDistanceM / 1000).toFixed(1)} km{stop.position === 0 ? " from shop" : " from the last stop"}
-          </p>
+          <StopDistance
+            legM={stop.legDistanceM}
+            paidM={paidDistanceM(stop.payAed, rates)}
+            first={stop.position === 0}
+          />
           <div className="mt-1">
             <StatusChip status={o.status as OrderStatus} />
           </div>
@@ -185,5 +192,29 @@ function StopCard({
         </Link>
       </div>
     </div>
+  );
+}
+
+
+/**
+ * What this stop pays for, against what you actually drive to reach it.
+ *
+ * One number on a run that goes outward from the shop, which is nearly all
+ * of them. Two when the route doubles back for a drop that costs less to
+ * deliver on its own than the detour to reach it: a delivery is never worth
+ * more than its own trip from the shop, so the extra isn't charged here.
+ * Shown rather than hidden, because a figure that doesn't match the driving
+ * is worth querying with Operations — the route is the wrong shape.
+ */
+function StopDistance({ legM, paidM, first }: { legM: number; paidM: number; first: boolean }) {
+  const from = first ? " from the shop" : " from the last stop";
+  if (legM - paidM <= 500) {
+    return <p className="text-xs text-muted">{(legM / 1000).toFixed(1)} km{from}</p>;
+  }
+  return (
+    <>
+      <p className="text-xs text-muted">paid as {(paidM / 1000).toFixed(1)} km</p>
+      <p className="text-xs text-amber-700">{(legM / 1000).toFixed(1)} km driven{from}</p>
+    </>
   );
 }

@@ -247,8 +247,10 @@ model Route {
   driverId String?
   driver   Employee? @relation("DriverRoutes", fields: [driverId], references: [id])
 
-  /// Paid distance: the chain from the shop through every stop. The drive
-  /// home is held separately because it is driven but not paid for.
+  /// The chain the van drives: the shop to the first stop, then stop to
+  /// stop. The drive home is held separately because it is driven but not
+  /// paid for — and so, now, is any back-tracking no single drop is worth,
+  /// so this is the distance driven and not always the distance paid.
   totalDistanceM  Int
   returnDistanceM Int   @default(0)
   durationS       Int   @default(0)
@@ -278,8 +280,14 @@ model RouteStop {
 
   /// Visiting order, from Google's optimisation. 0 is the first drop.
   position Int
-  /// The drive that *arrives* at this stop. These sum to the route's paid
-  /// distance exactly, which is what makes the per-order pay add up.
+  /// The drive that *arrives* at this stop: the real distance driven.
+  ///
+  /// Not always the distance paid for. A stop is never charged more than it
+  /// costs to deliver on its own, so on a route that doubled back payAed is
+  /// worked out from less than this. The paid distance isn't stored — it
+  /// falls straight out of payAed and the route's rateSnapshot, and a column
+  /// that has to be migrated onto a live database before the code that
+  /// writes it can deploy is a worse trade than one small division.
   legDistanceM Int
   /// This stop's share of the route pay, in AED.
   payAed       Float

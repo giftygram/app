@@ -110,7 +110,9 @@ export function RouteBuilder({
   );
   const farMixedIn = farChosen.length > 0 && farChosen.length < chosen.length;
   const chosenSlots = [...new Set(chosen.map((o) => o.slot ?? "No window chosen"))];
-  const tooManySlots = chosenSlots.length > maxSlots;
+  // Not an error any more. Mixing windows is a perfectly reasonable thing to
+  // tick — it just isn't one run, so it is built as one route per window.
+  const willSplit = chosenSlots.length > maxSlots;
 
   // Whether what's ticked matches a proposal, so a hand-picked mix can be
   // told apart from an accepted suggestion.
@@ -233,19 +235,15 @@ export function RouteBuilder({
       )}
 
       <div className="sticky bottom-3 rounded-2xl border border-line bg-surface p-4 shadow-lg">
-        {tooManySlots && (
-          <div className="mb-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2">
-            <p className="text-xs font-semibold text-amber-900">
-              ⚠ {chosenSlots.length} delivery windows selected — {chosenSlots.join(", ")}
+        {willSplit && (
+          <div className="mb-2 rounded-xl border border-line bg-background px-3 py-2">
+            <p className="text-xs font-semibold text-foreground">
+              {chosenSlots.length} delivery windows — this becomes {chosenSlots.length} routes
             </p>
-            <p className="mt-0.5 text-xs text-amber-900">
-              One of them will be served late. Split the run, or tick below if this one genuinely
-              works.
+            <p className="mt-0.5 text-xs text-muted">
+              One per window ({chosenSlots.join(", ")}), each starting from the shop. They can go to
+              the same driver or to different ones.
             </p>
-            <label className="mt-1.5 flex items-center gap-2 text-xs font-medium text-amber-900">
-              <input type="checkbox" name="allowManySlots" className="h-3.5 w-3.5" />
-              Build it anyway
-            </label>
           </div>
         )}
         {farMixedIn && (

@@ -2,7 +2,7 @@ import { db } from "@/lib/db";
 import { ACTIVE_STATUSES } from "@/lib/status";
 import { DELIVERY_TIME_WINDOWS } from "@/lib/date";
 import { DRIVER_RATES, priceRun } from "@/lib/driverPay";
-import { optimiseRoute, distanceBetween } from "@/lib/routing";
+import { optimiseRoute, distanceBetween, crowDistanceM } from "@/lib/routing";
 import { isRoutablePrecision, shopLocation } from "@/lib/geocode";
 
 /**
@@ -17,14 +17,23 @@ import { isRoutablePrecision, shopLocation } from "@/lib/geocode";
 export const FAR_STOP_M = 60_000;
 
 /**
- * How many different delivery windows may share one route.
+ * How many different delivery windows may share one route: one.
  *
- * Two is the limit because a driver can plausibly serve 9-12 and then 12-3.
- * Three means something is going to be late: seven orders split 3/2/2 across
- * 9-12, 12-3 and 3-6 is a nine-hour shape squeezed into one run, and
- * whichever window is served last is the one that misses.
+ * Two was allowed for a while, on the reasoning that a driver can plausibly
+ * serve 9-12 and then 12-3. In practice it is what wrecked both the shape of
+ * the runs and the pay. A route covering two windows is really two runs
+ * stitched together, and the second one starts from wherever the first ended
+ * rather than from the shop — so a 9-12 sweep that finished 23km out was
+ * followed by a 12-3 window containing a JVC delivery 900 metres from the
+ * shop, and the van drove 41km back for it. Every doubling-back in the
+ * routes built so far came from this.
+ *
+ * One window per route means every run starts at the shop and goes outward,
+ * which is the shape the pricing assumes and the shape a delivery day
+ * actually has. A selection spanning several windows is not refused; it is
+ * split into one route per window, which is what Operations meant anyway.
  */
-export const MAX_SLOTS_PER_ROUTE = 2;
+export const MAX_SLOTS_PER_ROUTE = 1;
 
 /** Sort key for a window label, so routes run earliest-first. */
 export function slotRank(slot: string | null): number {
@@ -170,21 +179,20 @@ export async function unroutedForDay(dayStart: Date, dayEnd: Date): Promise<Unro
 }
 
 export type BuildOutcome =
-  | { ok: true; routeId: string }
+  | { ok: true; routeIds: string[] }
   | { ok: false; error: string };
 
 /**
- * Turns a set of orders into a priced, ordered route.
+ * Turns a set of orders into priced, ordered routes — one per delivery
+ * window.
  *
- * Google decides the visiting order; we only decide what goes in. The rate
- * card is copied onto the route as it stands right now, so a later change to
- * the rates can't rewrite what this driver was promised.
+ * Google decides the visiting order within a window; we only decide what goes
+ * in. Each route starts at the shop and runs outward, so the first stop is
+ * the nearest one and every leg after it is a hop onward. The rate card is
+ * copied onto each route as it stands right now, so a later change to the
+ * rates can't rewrite what a driver was promised.
  */
-export async function buildRoute(
-  orderIds: string[],
-  date: Date,
-  allowManySlots = false
-): Promise<BuildOutcome> {
+export async function buildRoute(orderIds: string[], date: Date): Promise<BuildOutcome> {
   if (orderIds.length === 0) return { ok: false, error: "Pick at least one order." };
 
   const orders = await db.order.findMany({
@@ -204,33 +212,53 @@ export async function buildRoute(
     return { ok: false, error: `${unplaceable.length} of those orders still need a pin.` };
   }
 
-  // Group by delivery window and serve them in time order. Google optimises
-  // for distance alone and will happily make a 9-12 delivery the last stop
-  // of the day; chaining the windows is what stops that. Within a window it
-  // still picks the best order.
-  const slots = [...new Set(orders.map((o) => o.deliveryTimeSlot))].sort(
-    (a, b) => slotRank(a) - slotRank(b)
-  );
-  if (!allowManySlots && slots.length > MAX_SLOTS_PER_ROUTE) {
-    return {
-      ok: false,
-      error: `That mixes ${slots.length} delivery windows. A route can cover ${MAX_SLOTS_PER_ROUTE} at most, or the last window gets served late — split it, or tick "allow more than two windows" if you really mean it.`,
-    };
-  }
-
   const shop = shopLocation();
   if (!shop) return { ok: false, error: "The shop's pickup pin isn't configured." };
 
-  const visitOrder: number[] = [];
-  const legDistancesM: number[] = [];
-  let durationS = 0;
-  let cursor = shop;
+  // What each stop would have cost on its own. This is the ceiling on what it
+  // can be paid for on a route — see priceRun — so it has to be a real
+  // number, not whatever happens to be stored: soloDistanceM is missing on
+  // most orders, and a stored 0 means an old lookup failed rather than that
+  // the delivery is at the shop. Anything doubtful is measured now and kept,
+  // because getting this wrong costs the shop money in one direction and the
+  // driver money in the other.
+  const soloM = await Promise.all(
+    orders.map(async (o) => {
+      const at = { latitude: o.latitude!, longitude: o.longitude! };
+      const crow = crowDistanceM(shop, at);
+      if (o.soloDistanceM !== null && o.soloDistanceM > 0) return o.soloDistanceM;
+      const measured = await distanceBetween(shop, at);
+      // distanceBetween reports 0 when Google can't be reached, which would
+      // peg this stop's ceiling at nothing. Only believe a zero when the stop
+      // really is on the shop's doorstep.
+      if (measured > 0 || crow < 200) return measured;
+      // No answer from Google: road distance is reliably longer than the
+      // straight line, never shorter, so a generous factor keeps this a
+      // ceiling rather than a pay cut.
+      return Math.round(crow * 1.4);
+    })
+  );
+  // Worth keeping: it is what the Routes page prices a lone delivery with,
+  // and measuring it again on the next route build would be a wasted call.
+  await Promise.all(
+    orders.map((o, i) =>
+      o.soloDistanceM === soloM[i]
+        ? null
+        : db.order.update({ where: { id: o.id }, data: { soloDistanceM: soloM[i] } })
+    )
+  );
 
+  // One route per delivery window, earliest first. They are separate runs:
+  // separate drivers can take them, and each one leaves the shop fresh.
+  const slots = [...new Set(orders.map((o) => o.deliveryTimeSlot))].sort(
+    (a, b) => slotRank(a) - slotRank(b)
+  );
+
+  const routeIds: string[] = [];
   for (const slot of slots) {
-    const idx = orders.map((o, i) => i).filter((i) => orders[i].deliveryTimeSlot === slot);
+    const idx = orders.map((_, i) => i).filter((i) => orders[i].deliveryTimeSlot === slot);
     const outcome = await optimiseRoute(
-      idx.map((i) => ({ latitude: orders[i].latitude!, longitude: orders[i].longitude! })),
-      cursor
+      idx.map((i) => ({ latitude: orders[i].latitude!, longitude: orders[i].longitude! }))
     );
     if (!outcome.ok) {
       return {
@@ -241,42 +269,44 @@ export async function buildRoute(
             : `Couldn't work out the route (${outcome.detail ?? outcome.reason}).`,
       };
     }
-    outcome.route.order.forEach((local, n) => {
-      visitOrder.push(idx[local]);
-      legDistancesM.push(outcome.route.legDistancesM[n]);
+
+    const visitOrder = outcome.route.order.map((local) => idx[local]);
+    const legDistancesM = outcome.route.legDistancesM;
+    const last = orders[visitOrder[visitOrder.length - 1]];
+    const returnDistanceM = await distanceBetween(
+      { latitude: last.latitude!, longitude: last.longitude! },
+      shop
+    );
+
+    // Each stop is paid for the leg that arrives at it — shop to the first,
+    // then stop to stop — but never for more than that delivery is worth on
+    // its own. These are Google's own driving distances in visiting order.
+    const pay = priceRun(legDistancesM, {
+      returnDistanceM,
+      soloDistancesM: visitOrder.map((orderIndex) => soloM[orderIndex]),
     });
-    durationS += outcome.route.durationS;
-    const last = orders[idx[outcome.route.order[outcome.route.order.length - 1]]];
-    cursor = { latitude: last.latitude!, longitude: last.longitude! };
+
+    const route = await db.route.create({
+      data: {
+        date,
+        status: "DRAFT",
+        totalDistanceM: pay.totalDistanceM,
+        returnDistanceM,
+        durationS: outcome.route.durationS,
+        payTotalAed: pay.totalAed,
+        rateSnapshot: { ...DRIVER_RATES },
+        stops: {
+          create: visitOrder.map((orderIndex, position) => ({
+            orderId: orders[orderIndex].id,
+            position,
+            legDistanceM: legDistancesM[position],
+            payAed: pay.perStop[position].totalAed,
+          })),
+        },
+      },
+    });
+    routeIds.push(route.id);
   }
 
-  // The unpaid drive home, from wherever the run ends.
-  const returnDistanceM = await distanceBetween(cursor, shop);
-
-  // Each stop is paid for the leg that arrives at it — shop to the first,
-  // then stop to stop. These are Google's own driving distances in visiting
-  // order, so the parts add up to the chain the van drives.
-  const pay = priceRun(legDistancesM, { returnDistanceM });
-
-  const route = await db.route.create({
-    data: {
-      date,
-      status: "DRAFT",
-      totalDistanceM: pay.totalDistanceM,
-      returnDistanceM,
-      durationS,
-      payTotalAed: pay.totalAed,
-      rateSnapshot: { ...DRIVER_RATES },
-      stops: {
-        create: visitOrder.map((orderIndex, position) => ({
-          orderId: orders[orderIndex].id,
-          position,
-          legDistanceM: legDistancesM[position],
-          payAed: pay.perStop[position].totalAed,
-        })),
-      },
-    },
-  });
-
-  return { ok: true, routeId: route.id };
+  return { ok: true, routeIds };
 }

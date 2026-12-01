@@ -20,16 +20,20 @@ export async function buildRouteAction(formData: FormData) {
   await requireRole("OPERATIONS");
 
   const orderIds = formData.getAll("orderId").map(String).filter(Boolean);
-  const date = fromDateParam(String(formData.get("date") ?? "") || undefined);
-  // The two-window limit is a guard rail, not a law — Operations can
-  // deliberately override it when they know the run works.
-  const allowManySlots = formData.get("allowManySlots") === "on";
+  const dateParam = String(formData.get("date") ?? "") || undefined;
+  const date = fromDateParam(dateParam);
 
-  const outcome = await buildRoute(orderIds, date, allowManySlots);
+  const outcome = await buildRoute(orderIds, date);
   if (!outcome.ok) throw new Error(outcome.error);
 
   revalidatePath("/ops/routes");
-  redirect(`/ops/routes/${outcome.routeId}`);
+  // A selection spanning two windows becomes two routes, so there is no one
+  // route to open — back to the day, where both are now listed.
+  redirect(
+    outcome.routeIds.length === 1
+      ? `/ops/routes/${outcome.routeIds[0]}`
+      : `/ops/routes${dateParam ? `?date=${dateParam}` : ""}`
+  );
 }
 
 /**
