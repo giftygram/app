@@ -46,6 +46,9 @@ import { canAttachCourier } from "@/lib/dispatchReady";
 import { bouquetSlots } from "@/lib/bouquetPhotos";
 import { LocationStatus } from "@/components/location-status";
 import { DeliveryEarning } from "@/components/delivery-earning";
+import { DeliveryCostCard, type CostView } from "@/components/delivery-cost-card";
+import { setDeliveryCostAction } from "@/app/actions/cost";
+import { netAmountAed } from "@/lib/earnings";
 import { formatDeliveryWindow, formatDubaiDateTime, formatDubaiTime } from "@/lib/date";
 import {
   driverDeliveryLinkMessage,
@@ -75,6 +78,11 @@ export default async function OrderDetailPage(props: PageProps<"/ops/orders/[id]
       items: { orderBy: { position: "asc" } },
       photos: { orderBy: { createdAt: "desc" } },
       statusEvents: { include: { employee: true }, orderBy: { createdAt: "asc" } },
+      earning: {
+        include: {
+          adjustments: { include: { by: { select: { name: true } } }, orderBy: { createdAt: "asc" } },
+        },
+      },
     },
   });
   if (!order) notFound();
@@ -83,6 +91,34 @@ export default async function OrderDetailPage(props: PageProps<"/ops/orders/[id]
     db.employee.findMany({ where: { role: "FLORIST", active: true }, orderBy: { name: "asc" } }),
     db.employee.findMany({ where: { role: "DRIVER", active: true }, orderBy: { name: "asc" } }),
   ]);
+
+  // The cost record exists from the moment the delivery lands, for whoever
+  // carried it. On a negotiated delivery it starts with no amount, which is
+  // the state the card exists to make impossible to ignore.
+  const costSetByName = order.earning?.costSetById
+    ? (await db.employee.findUnique({
+        where: { id: order.earning.costSetById },
+        select: { name: true },
+      }))?.name ?? null
+    : null;
+  const cost: CostView | null = order.earning
+    ? {
+        source: order.earning.source,
+        amountAed: order.earning.amountAed,
+        netAed: netAmountAed(order.earning),
+        courierName: order.earning.courierName,
+        driverName: order.driver?.name ?? null,
+        distanceM: order.earning.distanceM,
+        costSetBy: costSetByName,
+        adjustments: order.earning.adjustments.map((a) => ({
+          id: a.id,
+          amountAed: a.amountAed,
+          reason: a.reason,
+          by: a.by?.name ?? null,
+          at: formatDubaiDateTime(a.createdAt),
+        })),
+      }
+    : null;
 
   const status = order.status as OrderStatus;
   const overdue = isOverdue(order.deadlineAt, status);
@@ -368,7 +404,16 @@ export default async function OrderDetailPage(props: PageProps<"/ops/orders/[id]
           {/* Before the assign controls on purpose: the cost of sending this
               one on its own is the thing that decides whether to send it now
               or hold it for a route. */}
-          <DeliveryEarning soloDistanceM={order.soloDistanceM} className="mb-3" />
+          {cost ? (
+            <DeliveryCostCard
+              orderId={order.id}
+              cost={cost}
+              action={setDeliveryCostAction}
+              canEdit={fullOps}
+            />
+          ) : (
+            <DeliveryEarning soloDistanceM={order.soloDistanceM} className="mb-3" />
+          )}
 
           {/* Persists regardless of status — once a courier is assigned,
               Operations can always see who and (for outside couriers) reach

@@ -24,6 +24,7 @@ model Employee {
   driverOrders  Order[]       @relation("DriverOrders")
   driverRoutes  Route[]       @relation("DriverRoutes")
   earnings      DeliveryEarning[]
+  adjustmentsMade DeliveryAdjustment[] @relation("AdjustmentsMade")
   statusEvents  StatusEvent[]
 }
 
@@ -296,24 +297,50 @@ model RouteStop {
   @@index([routeId])
 }
 
-/// What a driver earned for one delivery, written the moment it lands.
+/// What one delivery cost, written the moment it lands.
 ///
 /// A ledger row, not a calculation. Pay has to be a fact recorded at the
 /// time: recomputing it later means a change to the rate card silently
 /// rewrites what someone was already paid, and a driver who finds last
 /// month's total has moved stops trusting any of it. The rate used is
 /// copied in alongside the amount so an old row can always be explained.
+///
+/// One row per delivered order, whoever carried it. It used to require a
+/// team driver, which meant the 84% of deliveries done by outside couriers
+/// and by Slider could not have a cost recorded at all — they were invisible
+/// to every report about what delivering actually costs. A delivery is a
+/// delivery; who carried it decides how the amount is arrived at, not
+/// whether it is written down.
 model DeliveryEarning {
   id      String @id @default(cuid())
   orderId String @unique
   order   Order  @relation(fields: [orderId], references: [id], onDelete: Cascade)
 
-  driverId String
-  driver   Employee @relation(fields: [driverId], references: [id], onDelete: Cascade)
+  /// The team driver who carried it, when it was one of ours.
+  driverId String?
+  driver   Employee? @relation(fields: [driverId], references: [id], onDelete: Cascade)
+  /// Who carried it when it wasn't a team driver: the outside courier's name
+  /// as Operations recorded it, or "Slider". Exactly one of this and
+  /// driverId is set.
+  courierName String?
 
-  /// "ROUTE" when it came from a route's own share, "SOLO" for a lone drop.
+  /// How the amount was arrived at:
+  ///   ROUTE    — a stop's share of a route we priced
+  ///   SOLO     — a lone delivery by a team driver, priced from the rate card
+  ///   EXTERNAL — an outside courier, negotiated per delivery and typed in
+  ///   SLIDER   — the Slider network, typed in the same way
   source     String
-  amountAed  Float
+  /// Null until someone records what this delivery cost. Only ever null on
+  /// a negotiated delivery: a team driver's amount comes from the rate card
+  /// and is known the instant the drop lands. Nullable rather than zero
+  /// because "nobody has told us yet" and "it was free" are different facts,
+  /// and only the first one belongs on a list of things to chase.
+  amountAed  Float?
+  /// Who typed that amount in, and when. Null on anything the rate card
+  /// priced by itself.
+  costSetById String?
+  costSetAt   DateTime? @db.Timestamptz(3)
+
   /// Road distance this delivery was paid for.
   distanceM  Int
   rates      Json
@@ -325,5 +352,41 @@ model DeliveryEarning {
   /// late — a default deadline is not a missed promise.
   onTime      Boolean?
 
+  adjustments DeliveryAdjustment[]
+
   @@index([driverId, deliveredAt])
+  @@index([courierName, deliveredAt])
+  @@index([deliveredAt])
+}
+
+/// A correction to what a delivery cost, appended rather than applied.
+///
+/// Operations has to be able to fix an amount that makes no sense — a drop
+/// that took three attempts, a courier owed extra for waiting, a rate card
+/// that priced something badly. The obvious way is to edit the amount, and
+/// it is the wrong way: a settled figure that can change leaves nobody able
+/// to say what a driver was actually told they would be paid, or why this
+/// month's total differs from the one in last month's screenshot.
+///
+/// So the original amount is never touched. Each correction is its own row,
+/// signed, with a reason and the person who made it, and what a delivery
+/// cost is the amount plus its adjustments. The arithmetic is always
+/// explainable, and the history cannot be rewritten — only added to.
+model DeliveryAdjustment {
+  id        String          @id @default(cuid())
+  earningId String
+  earning   DeliveryEarning @relation(fields: [earningId], references: [id], onDelete: Cascade)
+
+  /// Signed: positive pays more, negative deducts.
+  amountAed Float
+  /// Why. Required — an unexplained change to someone's pay is the thing
+  /// this model exists to prevent.
+  reason    String
+
+  byId String?
+  by   Employee? @relation("AdjustmentsMade", fields: [byId], references: [id])
+
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+
+  @@index([earningId])
 }

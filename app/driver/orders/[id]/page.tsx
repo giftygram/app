@@ -19,6 +19,9 @@ import { ContactActions } from "@/components/contact-actions";
 import { ZoomablePhoto } from "@/components/zoomable-photo";
 import type { OrderStatus } from "@/lib/status";
 import { DRIVER_PICKUP_MESSAGE } from "@/lib/whatsapp";
+import { DriverPinForm } from "@/components/driver-pin-form";
+import { setOrderPinAction } from "@/app/actions/location";
+import { isRoutablePrecision } from "@/lib/geocode";
 
 export default async function DriverOrderPage(props: PageProps<"/driver/orders/[id]">) {
   const session = await requireRole("DRIVER");
@@ -33,6 +36,15 @@ export default async function DriverOrderPage(props: PageProps<"/driver/orders/[
   });
   if (!order) notFound();
   if (order.driverId !== session.employeeId) redirect("/driver");
+
+  // "Has a pin" means one good enough to drive and price against. An
+  // APPROXIMATE geocode is the middle of an emirate: it looks like a
+  // location and is no use at a door, so the form opens itself for those
+  // rather than waiting to be asked.
+  const hasUsablePin =
+    order.latitude !== null &&
+    order.longitude !== null &&
+    isRoutablePrecision(order.locationPrecision);
 
   const bouquetPhotos = bouquetPhotoUrls(order);
   const deliveryPhoto = order.photos.find((p) => p.type === "DELIVERY");
@@ -74,6 +86,13 @@ export default async function DriverOrderPage(props: PageProps<"/driver/orders/[
         phone={order.recipientPhone}
         whatsappMessage={DRIVER_PICKUP_MESSAGE}
         mapsLink={order.mapsLink}
+      />
+
+      <DriverPinForm
+        orderId={order.id}
+        action={setOrderPinAction}
+        hasPin={hasUsablePin}
+        pinLabel={order.locationLabel}
       />
 
       {order.status === "ASSIGNED_DRIVER" && (

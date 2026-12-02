@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { db } from "@/lib/db";
+import { netAmountAed } from "@/lib/earnings";
 import { requireOpsAccess } from "@/lib/auth";
 import { formatAed } from "@/lib/driverPay";
 import { startOfDay, addDays, formatDubaiTime } from "@/lib/date";
@@ -37,7 +38,10 @@ export default async function OpsDriversPage() {
       },
       earnings: {
         where: { deliveredAt: { gte: today, lt: tomorrow } },
-        select: { amountAed: true, distanceM: true, onTime: true },
+        select: {
+          amountAed: true, distanceM: true, onTime: true,
+          adjustments: { select: { amountAed: true } },
+        },
       },
       driverRoutes: {
         where: { date: { gte: today, lt: tomorrow }, status: "ASSIGNED" },
@@ -71,7 +75,11 @@ export default async function OpsDriversPage() {
         const onRoad = d.driverOrders.filter((o) => o.status === "OUT_FOR_DELIVERY");
         const waiting = d.driverOrders.filter((o) => o.status === "ASSIGNED_DRIVER");
         const total = d.driverOrders.length;
-        const earned = d.earnings.reduce((s, e) => s + e.amountAed, 0);
+        // netAmountAed folds in any correction and returns null for a delivery
+        // nobody has costed, which only happens on a negotiated one — a team
+        // driver's amount comes from the rate card. Skipped rather than counted
+        // as zero so the figure never quietly understates what is owed.
+        const earned = d.earnings.reduce((s, e) => s + (netAmountAed(e) ?? 0), 0);
         const judged = d.earnings.filter((e) => e.onTime !== null);
         const onTime = judged.filter((e) => e.onTime).length;
         const last = delivered.sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime())[0];

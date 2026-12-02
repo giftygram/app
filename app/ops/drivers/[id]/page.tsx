@@ -4,7 +4,7 @@ import { db } from "@/lib/db";
 import { requireOpsAccess } from "@/lib/auth";
 import { StatusChip } from "@/components/status-chip";
 import { formatAed } from "@/lib/driverPay";
-import { formatHours } from "@/lib/earnings";
+import { formatHours, netAmountAed } from "@/lib/earnings";
 import { startOfDay, addDays, formatDeliveryWindow, formatDubaiTime } from "@/lib/date";
 import { normalizePhone, whatsappLink, driverDeliveryLinkMessage } from "@/lib/whatsapp";
 import { type OrderStatus } from "@/lib/status";
@@ -46,7 +46,10 @@ export default async function OpsDriverDayPage(props: PageProps<"/ops/drivers/[i
       },
       earnings: {
         where: { deliveredAt: { gte: today, lt: tomorrow } },
-        select: { amountAed: true, distanceM: true, onTime: true },
+        select: {
+          amountAed: true, distanceM: true, onTime: true,
+          adjustments: { select: { amountAed: true } },
+        },
       },
       statusEvents: {
         where: {
@@ -76,7 +79,11 @@ export default async function OpsDriverDayPage(props: PageProps<"/ops/drivers/[i
   const finished = orders.filter(
     (o) => o.status === "DELIVERED" || o.status === "FAILED_DELIVERY"
   );
-  const earned = driver.earnings.reduce((s, e) => s + e.amountAed, 0);
+  // netAmountAed folds in any correction and returns null for a delivery
+  // nobody has costed, which only happens on a negotiated one — a team
+  // driver's amount comes from the rate card. Skipped rather than counted
+  // as zero so the figure never quietly understates what is owed.
+  const earned = driver.earnings.reduce((s, e) => s + (netAmountAed(e) ?? 0), 0);
   const judged = driver.earnings.filter((e) => e.onTime !== null);
   const onTime = judged.filter((e) => e.onTime).length;
   const onRoadMs = driver.statusEvents.length

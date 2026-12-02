@@ -31,7 +31,13 @@ export default async function DriverEarningsReport(props: PageProps<"/ops/report
     db.employee.findMany({ where: { role: "DRIVER" }, orderBy: { name: "asc" }, select: { id: true, name: true, active: true } }),
     db.deliveryEarning.findMany({
       where: { deliveredAt: { gte: from, lt: to } },
-      select: { driverId: true, amountAed: true, distanceM: true, onTime: true, deliveredAt: true },
+      select: {
+        driverId: true, amountAed: true, distanceM: true, onTime: true, deliveredAt: true,
+        // Without these a corrected amount would read here as the figure it
+        // was before the correction, which is the one way this report could
+        // disagree with the order it came from.
+        adjustments: { select: { amountAed: true } },
+      },
     }),
     db.statusEvent.findMany({
       where: {

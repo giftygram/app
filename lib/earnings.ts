@@ -2,11 +2,13 @@ import { db } from "@/lib/db";
 import { DRIVER_RATES, priceSolo, paidDistanceM } from "@/lib/driverPay";
 
 /**
- * Recording and reporting what drivers earn.
+ * Recording and reporting what deliveries cost.
  *
- * The ledger is written once, at delivery. Everything the wallet shows is a
- * sum over those rows — never a recalculation — so a change to the rate card
- * can't move last month's total.
+ * The ledger is written once, at delivery — one row per delivered order,
+ * whoever carried it. Everything the wallet and the reports show is a sum
+ * over those rows, never a recalculation, so a change to the rate card can't
+ * move last month's total. Corrections are appended as adjustments for the
+ * same reason; nothing already written is edited.
  */
 
 /**
@@ -29,12 +31,44 @@ export function judgeOnTime(
 }
 
 /**
+ * What a delivery cost, all in: the recorded amount plus every correction
+ * appended to it.
+ *
+ * Null means nobody has recorded an amount yet, which is a different fact
+ * from zero and the only one worth chasing. An adjustment on an unpriced
+ * delivery still leaves it unpriced — correcting a number that doesn't
+ * exist isn't meaningful, and quietly treating the correction as the whole
+ * amount would hide the thing we're trying to surface.
+ */
+export function netAmountAed(row: {
+  amountAed: number | null;
+  adjustments?: { amountAed: number }[];
+}): number | null {
+  if (row.amountAed === null) return null;
+  const adjusted =
+    row.amountAed + (row.adjustments ?? []).reduce((sum, a) => sum + a.amountAed, 0);
+  return Math.round(adjusted * 100) / 100;
+}
+
+/**
  * Writes the ledger row for a delivery that has just landed.
  *
- * Never throws: a failure to record pay must not undo a delivery that
- * physically happened. Silently does nothing when there's no driver (an
- * outside courier on their own link, or a Slider rider — both are paid by
- * someone else).
+ * One row per delivered order, whoever carried it. This used to return
+ * early when there was no team driver, on the reasoning that an outside
+ * courier and a Slider rider are "paid by someone else" — which is true of
+ * the driver and false of the shop. The shop pays for every one of those
+ * deliveries, and the great majority of deliveries are those, so the effect
+ * was that the cost of delivering was mostly missing from a system whose
+ * job is to know it.
+ *
+ * A team driver's amount comes from the rate card and is known now. An
+ * outside courier's is negotiated per delivery, so the row is written with
+ * no amount and shows up as something for Operations to record. Writing it
+ * unpriced is the point: a delivery nobody has costed is then impossible to
+ * lose, which is what happens when the row simply isn't created.
+ *
+ * Never throws: a failure to record cost must not undo a delivery that
+ * physically happened.
  */
 export async function recordDeliveryEarning(orderId: string): Promise<void> {
   try {
@@ -42,43 +76,63 @@ export async function recordDeliveryEarning(orderId: string): Promise<void> {
       where: { id: orderId },
       select: {
         id: true, driverId: true, deadlineAt: true, deliveryTimeSlot: true,
-        soloDistanceM: true,
+        soloDistanceM: true, externalDriverName: true, sliderOrderNumber: true,
         routeStop: { select: { payAed: true, legDistanceM: true, route: { select: { rateSnapshot: true } } } },
         earning: { select: { id: true } },
       },
     });
-    if (!order?.driverId || order.earning) return;
+    if (!order || order.earning) return;
 
     const deliveredAt = new Date();
     const onTime = judgeOnTime(deliveredAt, order.deadlineAt, order.deliveryTimeSlot);
-
-    // On a route, the stop's own share is already snapshotted — use it rather
-    // than pricing the delivery again, so the wallet and the route agree.
     const fromRoute = order.routeStop;
-    const amountAed = fromRoute
-      ? fromRoute.payAed
-      : priceSolo(order.soloDistanceM ?? 0).totalAed;
-    // The km recorded beside the money is the km the money was paid for —
-    // which on a route is not always the leg that arrives at the stop. A stop
-    // is never charged more than the delivery is worth on its own, so where
-    // the route doubled back the pay was worked out from less than was
-    // driven. Writing the leg here would put a distance in the ledger that
-    // the amount beside it can't be reconciled to.
-    const distanceM = fromRoute
-      ? paidDistanceM(
-          fromRoute.payAed,
-          { ...DRIVER_RATES, ...(fromRoute.route.rateSnapshot as Partial<typeof DRIVER_RATES>) }
-        )
-      : (order.soloDistanceM ?? 0);
+    const courier = order.externalDriverName?.trim() || null;
+
+    // Who carried it decides how the amount is arrived at — not whether a
+    // row is written.
+    const { source, amountAed, courierName, distanceM, rates } = order.driverId
+      ? {
+          // One of ours: the rate card already answers this.
+          source: fromRoute ? "ROUTE" : "SOLO",
+          amountAed: fromRoute
+            ? fromRoute.payAed
+            : priceSolo(order.soloDistanceM ?? 0).totalAed,
+          courierName: null,
+          // The km recorded beside the money is the km the money was paid
+          // for — which on a route is not always the leg that arrives at the
+          // stop. A stop is never charged more than the delivery is worth on
+          // its own, so where the route doubled back the pay was worked out
+          // from less than was driven. Writing the leg here would put a
+          // distance in the ledger that the amount beside it can't be
+          // reconciled to.
+          distanceM: fromRoute
+            ? paidDistanceM(fromRoute.payAed, {
+                ...DRIVER_RATES,
+                ...(fromRoute.route.rateSnapshot as Partial<typeof DRIVER_RATES>),
+              })
+            : (order.soloDistanceM ?? 0),
+          rates: (fromRoute?.route.rateSnapshot as object) ?? { ...DRIVER_RATES },
+        }
+      : {
+          // Negotiated, so there is no amount to compute. The distance is
+          // still worth recording: it is what makes a typed-in figure
+          // checkable against what the same drop costs us in-house.
+          source: order.sliderOrderNumber ? "SLIDER" : courier ? "EXTERNAL" : "UNKNOWN",
+          amountAed: null,
+          courierName: order.sliderOrderNumber ? "Slider" : courier,
+          distanceM: order.soloDistanceM ?? 0,
+          rates: { ...DRIVER_RATES },
+        };
 
     await db.deliveryEarning.create({
       data: {
         orderId: order.id,
         driverId: order.driverId,
-        source: fromRoute ? "ROUTE" : "SOLO",
+        courierName,
+        source,
         amountAed,
         distanceM,
-        rates: (fromRoute?.route.rateSnapshot as object) ?? { ...DRIVER_RATES },
+        rates,
         deliveredAt,
         onTime,
       },
@@ -88,9 +142,58 @@ export async function recordDeliveryEarning(orderId: string): Promise<void> {
   }
 }
 
+/**
+ * Records what a negotiated delivery cost, or corrects one already priced.
+ *
+ * The first amount on an unpriced delivery is the amount: there is nothing
+ * to correct yet, so it is written straight in along with who recorded it.
+ * Every change after that is appended as an adjustment instead, because the
+ * original figure is what someone was told they would be paid and must stay
+ * readable. See the DeliveryAdjustment model for why that matters.
+ */
+export async function setDeliveryCost(
+  orderId: string,
+  amountAed: number,
+  byEmployeeId: string,
+  reason?: string
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  if (!Number.isFinite(amountAed)) return { ok: false, error: "Enter an amount." };
+  if (amountAed < 0) return { ok: false, error: "An amount can't be negative." };
+
+  const earning = await db.deliveryEarning.findUnique({
+    where: { orderId },
+    select: { id: true, amountAed: true, adjustments: { select: { amountAed: true } } },
+  });
+  if (!earning) {
+    return { ok: false, error: "This delivery has no cost record yet — it hasn't landed." };
+  }
+
+  if (earning.amountAed === null) {
+    await db.deliveryEarning.update({
+      where: { id: earning.id },
+      data: { amountAed, costSetById: byEmployeeId, costSetAt: new Date() },
+    });
+    return { ok: true };
+  }
+
+  // Already priced: the difference becomes a correction, not an overwrite.
+  const current = netAmountAed(earning)!;
+  const delta = Math.round((amountAed - current) * 100) / 100;
+  if (delta === 0) return { ok: true };
+  if (!reason?.trim()) {
+    return { ok: false, error: "Say why the amount is changing — it goes on the record." };
+  }
+  await db.deliveryAdjustment.create({
+    data: { earningId: earning.id, amountAed: delta, reason: reason.trim(), byId: byEmployeeId },
+  });
+  return { ok: true };
+}
+
 export type Totals = {
   deliveries: number;
   earningsAed: number;
+  /** Deliveries counted here that nobody has recorded a cost for yet. */
+  unpriced: number;
   distanceM: number;
   /** Deliveries that had a real window, and how many made it. */
   judged: number;
@@ -100,7 +203,7 @@ export type Totals = {
 };
 
 const empty = (): Totals => ({
-  deliveries: 0, earningsAed: 0, distanceM: 0, judged: 0, onTime: 0, onRoadMs: 0,
+  deliveries: 0, earningsAed: 0, unpriced: 0, distanceM: 0, judged: 0, onTime: 0, onRoadMs: 0,
 });
 
 /**
@@ -114,7 +217,10 @@ export async function driverTotals(driverId: string, from: Date, to: Date) {
   const [rows, moves] = await Promise.all([
     db.deliveryEarning.findMany({
       where: { driverId, deliveredAt: { gte: from, lt: to } },
-      select: { amountAed: true, distanceM: true, onTime: true, deliveredAt: true },
+      select: {
+        amountAed: true, distanceM: true, onTime: true, deliveredAt: true,
+        adjustments: { select: { amountAed: true } },
+      },
       orderBy: { deliveredAt: "asc" },
     }),
     // Pickups and drops, for the time on the road.
@@ -132,16 +238,31 @@ export async function driverTotals(driverId: string, from: Date, to: Date) {
   return { rows, moves };
 }
 
-/** Folds ledger rows and movement timestamps into one set of totals. */
+/**
+ * Folds ledger rows and movement timestamps into one set of totals.
+ *
+ * A delivery nobody has costed yet counts as a delivery and adds nothing to
+ * the money. Counting it as zero would be the same arithmetic but a worse
+ * answer, because `unpriced` is what tells the reader the money figure is
+ * incomplete rather than low.
+ */
 export function summarise(
-  rows: { amountAed: number; distanceM: number; onTime: boolean | null; deliveredAt: Date }[],
+  rows: {
+    amountAed: number | null;
+    distanceM: number;
+    onTime: boolean | null;
+    deliveredAt: Date;
+    adjustments?: { amountAed: number }[];
+  }[],
   moves: { createdAt: Date }[],
   dayKey: (d: Date) => string
 ): Totals {
   const t = empty();
   for (const r of rows) {
     t.deliveries++;
-    t.earningsAed += r.amountAed;
+    const net = netAmountAed(r);
+    if (net === null) t.unpriced++;
+    else t.earningsAed += net;
     t.distanceM += r.distanceM;
     if (r.onTime !== null) {
       t.judged++;

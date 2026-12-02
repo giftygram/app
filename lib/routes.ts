@@ -1,5 +1,4 @@
 import { db } from "@/lib/db";
-import { ACTIVE_STATUSES } from "@/lib/status";
 import { DELIVERY_TIME_WINDOWS } from "@/lib/date";
 import { DRIVER_RATES, priceRun } from "@/lib/driverPay";
 import { optimiseRoute, distanceBetween, crowDistanceM } from "@/lib/routing";
@@ -42,141 +41,15 @@ export function slotRank(slot: string | null): number {
   return i === -1 ? Number.MAX_SAFE_INTEGER - 1 : i;
 }
 
-export type Candidate = {
-  id: string;
-  orderNumber: string;
-  recipientName: string;
-  deliveryArea: string | null;
-  deliveryAddress: string;
-  deadlineAt: Date | null;
-  deliveryTimeSlot: string | null;
-  status: string;
-  latitude: number;
-  longitude: number;
-  soloDistanceM: number | null;
-};
-
-/**
- * Orders that could go on a route for this day.
- *
- * Deliberately excludes anything already on a route, anything already with a
- * courier, and anything we can't place precisely enough to pay against —
- * putting an order whose pin is the middle of an emirate onto a route would
- * both misroute the driver and mispay them.
+/*
+ * routeCandidates() and unroutedForDay() used to live here: one listed what
+ * could be routed, the other what else was active. Both are gone, replaced
+ * by lib/dispatch's dayDispatch(), which returns every order for the day in
+ * exactly one bucket. Two overlapping queries with slightly different
+ * filters are how a 32-order day came to show 9 orders and no hint that the
+ * other 23 existed; one query that has to account for all of them can't do
+ * that.
  */
-export async function routeCandidates(dayStart: Date, dayEnd: Date): Promise<Candidate[]> {
-  const orders = await db.order.findMany({
-    where: {
-      status: { in: ACTIVE_STATUSES },
-      routeStop: null,
-      driverId: null,
-      externalDriverName: null,
-      sliderOrderNumber: null,
-      latitude: { not: null },
-      longitude: { not: null },
-      OR: [
-        { deadlineAt: { gte: dayStart, lt: dayEnd } },
-        { AND: [{ deadlineAt: null }, { createdAt: { gte: dayStart, lt: dayEnd } }] },
-      ],
-    },
-    select: {
-      id: true, orderNumber: true, recipientName: true, deliveryArea: true,
-      deliveryAddress: true, deadlineAt: true, deliveryTimeSlot: true, status: true,
-      latitude: true, longitude: true, soloDistanceM: true, locationPrecision: true,
-    },
-    orderBy: [{ deadlineAt: { sort: "asc", nulls: "last" } }, { createdAt: "asc" }],
-    take: 200,
-  });
-
-  return orders
-    .filter((o) => isRoutablePrecision(o.locationPrecision))
-    .map((o) => ({
-      id: o.id,
-      orderNumber: o.orderNumber,
-      recipientName: o.recipientName,
-      deliveryArea: o.deliveryArea,
-      deliveryAddress: o.deliveryAddress,
-      deadlineAt: o.deadlineAt,
-      deliveryTimeSlot: o.deliveryTimeSlot,
-      status: o.status,
-      latitude: o.latitude!,
-      longitude: o.longitude!,
-      soloDistanceM: o.soloDistanceM,
-    }));
-}
-
-export type Unrouted = {
-  id: string;
-  orderNumber: string;
-  recipientName: string;
-  deliveryArea: string | null;
-  deliveryAddress: string;
-  deadlineAt: Date | null;
-  deliveryTimeSlot: string | null;
-  status: string;
-  /** Can't be routed: never placed on the map, or only to the nearest emirate. */
-  needsPin: boolean;
-  /** Already someone's job — a driver by name, an outside courier, or Slider. */
-  handledBy: string | null;
-};
-
-/**
- * Everything else for the day: active orders that are not on a route and are
- * not in the candidate list either.
- *
- * Without this the Routes page only showed what it could already route, so an
- * order Google couldn't place simply wasn't on the screen — and the day
- * looked finished while it sat there. The common reason is a missing pin,
- * which is fixable from the order; the rest are already with someone.
- */
-export async function unroutedForDay(dayStart: Date, dayEnd: Date): Promise<Unrouted[]> {
-  const orders = await db.order.findMany({
-    where: {
-      status: { in: ACTIVE_STATUSES },
-      routeStop: null,
-      OR: [
-        { deadlineAt: { gte: dayStart, lt: dayEnd } },
-        { AND: [{ deadlineAt: null }, { createdAt: { gte: dayStart, lt: dayEnd } }] },
-      ],
-    },
-    select: {
-      id: true, orderNumber: true, recipientName: true, deliveryArea: true,
-      deliveryAddress: true, deadlineAt: true, deliveryTimeSlot: true, status: true,
-      latitude: true, longitude: true, locationPrecision: true,
-      sliderOrderNumber: true, externalDriverName: true,
-      driver: { select: { name: true } },
-    },
-    orderBy: [{ deadlineAt: { sort: "asc", nulls: "last" } }, { createdAt: "asc" }],
-    take: 200,
-  });
-
-  return orders
-    .map((o) => ({
-      id: o.id,
-      orderNumber: o.orderNumber,
-      recipientName: o.recipientName,
-      deliveryArea: o.deliveryArea,
-      deliveryAddress: o.deliveryAddress,
-      deadlineAt: o.deadlineAt,
-      deliveryTimeSlot: o.deliveryTimeSlot,
-      status: o.status,
-      needsPin:
-        o.latitude === null ||
-        o.longitude === null ||
-        !isRoutablePrecision(o.locationPrecision),
-      handledBy: o.driver?.name
-        ? o.driver.name
-        : o.externalDriverName?.trim()
-          ? o.externalDriverName.trim()
-          : o.sliderOrderNumber
-            ? "Slider"
-            : null,
-    }))
-    // Anything both placeable and unassigned is already in the builder above;
-    // listing it twice would just invite someone to route it from the wrong
-    // place.
-    .filter((o) => o.needsPin || o.handledBy !== null);
-}
 
 export type BuildOutcome =
   | { ok: true; routeIds: string[] }
