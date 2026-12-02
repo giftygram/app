@@ -30,11 +30,21 @@ async function main() {
       id: true, orderNumber: true, driverId: true, deadlineAt: true, deliveryTimeSlot: true,
       soloDistanceM: true, externalDriverName: true, sliderOrderNumber: true, updatedAt: true,
       routeStop: { select: { payAed: true, route: { select: { rateSnapshot: true } } } },
+      // When it was actually delivered. updatedAt is not that: it moves on
+      // any later edit, and these orders have had distances and pins written
+      // to them since, which would file deliveries from October into this
+      // month and quietly corrupt every report that groups by date.
+      statusEvents: {
+        where: { toStatus: "DELIVERED" },
+        select: { createdAt: true },
+        orderBy: { createdAt: "asc" },
+        take: 1,
+      },
     },
-    orderBy: { updatedAt: "asc" },
+    orderBy: { createdAt: "asc" },
   });
 
-  const tally = new Map<string, { n: number; aed: number }>();
+  const tally = new Map<string, { n: number; aed: number; guessed: number }>();
   const rows = orders.map((o) => {
     const courier = o.externalDriverName?.trim() || null;
     const source = o.driverId
@@ -51,9 +61,12 @@ async function main() {
         })
       : (o.soloDistanceM ?? 0);
 
-    const t = tally.get(source) ?? { n: 0, aed: 0 };
+    const deliveredAt = o.statusEvents[0]?.createdAt ?? o.updatedAt;
+
+    const t = tally.get(source) ?? { n: 0, aed: 0, guessed: 0 };
     t.n++;
     t.aed += amountAed ?? 0;
+    if (!o.statusEvents[0]) t.guessed++;
     tally.set(source, t);
 
     return {
@@ -64,11 +77,8 @@ async function main() {
       amountAed,
       distanceM,
       rates,
-      // The delivery already happened; updatedAt is the closest record of
-      // when. Not perfect, and far better than today's date, which would
-      // land every historic delivery in this month's totals.
-      deliveredAt: o.updatedAt,
-      onTime: judgeOnTime(o.updatedAt, o.deadlineAt, o.deliveryTimeSlot),
+      deliveredAt,
+      onTime: judgeOnTime(deliveredAt, o.deadlineAt, o.deliveryTimeSlot),
     };
   });
 
@@ -76,7 +86,8 @@ async function main() {
   for (const [source, t] of [...tally].sort((a, b) => b[1].n - a[1].n)) {
     console.log(
       `  ${String(t.n).padStart(5)}  ${source.padEnd(9)} ` +
-        (t.aed > 0 ? `${t.aed.toFixed(2)} AED priced from the rate card` : "no amount — Operations to record")
+        (t.aed > 0 ? `${t.aed.toFixed(2)} AED priced from the rate card` : "no amount — Operations to record") +
+        (t.guessed > 0 ? `  (${t.guessed} with no delivery event — dated from the order instead)` : "")
     );
   }
 
