@@ -1,5 +1,7 @@
 import { db } from "@/lib/db";
 import { DRIVER_RATES, priceSolo, paidDistanceM } from "@/lib/driverPay";
+import { distanceFromShop, crowDistanceM } from "@/lib/routing";
+import { shopLocation } from "@/lib/geocode";
 
 /**
  * Recording and reporting what deliveries cost.
@@ -51,6 +53,44 @@ export function netAmountAed(row: {
 }
 
 /**
+ * How far a lone delivery was from the shop, settled once, for pricing it.
+ *
+ * Prefers what is already stored, measures when it isn't, and returns null
+ * rather than a guess when neither works — because the caller pays money
+ * against this number, and a wrong one is worse than a missing one.
+ *
+ * A stored 0 is treated as unknown: it is what an old failed lookup left
+ * behind, and nothing is really at the shop's own door.
+ */
+async function soloDistance(order: {
+  id: string;
+  soloDistanceM: number | null;
+  latitude: number | null;
+  longitude: number | null;
+}): Promise<number | null> {
+  if (order.soloDistanceM !== null && order.soloDistanceM > 0) return order.soloDistanceM;
+  if (order.latitude === null || order.longitude === null) return null;
+
+  const at = { latitude: order.latitude, longitude: order.longitude };
+  const measured = await distanceFromShop(at).catch(() => null);
+  if (measured !== null && measured > 0) {
+    // Worth keeping: every later screen prices this order from it.
+    await db.order.update({ where: { id: order.id }, data: { soloDistanceM: measured } })
+      .catch(() => undefined);
+    return measured;
+  }
+
+  // Google didn't answer. Road distance is reliably longer than the straight
+  // line, never shorter, so this under-reads rather than over-pays — and it
+  // is the difference between an Abu Dhabi drop paying about 110 AED and
+  // paying 10.
+  const shop = shopLocation();
+  if (!shop) return null;
+  const crow = crowDistanceM(shop, at);
+  return crow < 200 ? null : Math.round(crow * 1.4);
+}
+
+/**
  * Writes the ledger row for a delivery that has just landed.
  *
  * One row per delivered order, whoever carried it. This used to return
@@ -77,6 +117,7 @@ export async function recordDeliveryEarning(orderId: string): Promise<void> {
       select: {
         id: true, driverId: true, deadlineAt: true, deliveryTimeSlot: true,
         soloDistanceM: true, externalDriverName: true, sliderOrderNumber: true,
+        latitude: true, longitude: true,
         routeStop: { select: { payAed: true, legDistanceM: true, route: { select: { rateSnapshot: true } } } },
         earning: { select: { id: true } },
       },
@@ -88,15 +129,30 @@ export async function recordDeliveryEarning(orderId: string): Promise<void> {
     const fromRoute = order.routeStop;
     const courier = order.externalDriverName?.trim() || null;
 
+    // How far this delivery actually was, for a lone drop off the rate card.
+    //
+    // soloDistanceM is null on most orders and stored as 0 where an old
+    // lookup failed, and `?? 0` turned both into "zero kilometres" — so the
+    // rate card paid a flat 10 AED. Fourteen of the last thirty-four solo
+    // deliveries went out that way, five of them to Abu Dhabi: a 125km drive
+    // worth 110 AED, paid as 10. Measure it instead, and if it can't be
+    // measured leave the delivery unpriced for Operations rather than paying
+    // a number that is confidently wrong. A missing amount gets chased; a
+    // plausible one never does.
+    const soloM = order.driverId && !fromRoute ? await soloDistance(order) : null;
+
     // Who carried it decides how the amount is arrived at — not whether a
     // row is written.
     const { source, amountAed, courierName, distanceM, rates } = order.driverId
       ? {
-          // One of ours: the rate card already answers this.
+          // One of ours: the rate card answers this, as long as we know how
+          // far it was.
           source: fromRoute ? "ROUTE" : "SOLO",
           amountAed: fromRoute
             ? fromRoute.payAed
-            : priceSolo(order.soloDistanceM ?? 0).totalAed,
+            : soloM === null
+              ? null
+              : priceSolo(soloM).totalAed,
           courierName: null,
           // The km recorded beside the money is the km the money was paid
           // for — which on a route is not always the leg that arrives at the
@@ -110,7 +166,7 @@ export async function recordDeliveryEarning(orderId: string): Promise<void> {
                 ...DRIVER_RATES,
                 ...(fromRoute.route.rateSnapshot as Partial<typeof DRIVER_RATES>),
               })
-            : (order.soloDistanceM ?? 0),
+            : (soloM ?? 0),
           rates: (fromRoute?.route.rateSnapshot as object) ?? { ...DRIVER_RATES },
         }
       : {

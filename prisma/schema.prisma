@@ -75,8 +75,10 @@ model Order {
   // someone chose it deliberately.
   latitude          Float?
   longitude         Float?
-  /// "PIN" (read out of a pasted map link) or "GEOCODE" (looked up from the
-  /// written address).
+  /// Where the point came from: "DRIVER_GPS" (the driver stood at the door
+  /// and tapped the button), "PIN" (read out of a pasted map link), or
+  /// "GEOCODE" (looked up from the written address). The first two were
+  /// chosen by a person and beat the third.
   locationSource    String?
   /// How precise it is. For a geocode this is Google's own answer — ROOFTOP
   /// is a specific building, APPROXIMATE is "somewhere in this city" and is
