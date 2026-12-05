@@ -1,5 +1,6 @@
 import { db } from "@/lib/db";
 import { trackKlaviyoEvent } from "@/lib/klaviyo";
+import { recordDeliveryEarning } from "@/lib/earnings";
 import type { OrderStatus } from "@/lib/status";
 
 // Metric names Klaviyo's "Order Ready" and "Order Delivered" flows trigger
@@ -30,6 +31,25 @@ export async function logStatus(
   await db.statusEvent.create({
     data: { orderId, fromStatus, toStatus, employeeId },
   });
+
+  // Write the cost down the moment a delivery lands, while the facts are
+  // true — doing it later would mean recomputing against whatever the rates
+  // happen to be then.
+  //
+  // It belongs here, and not in the action that marks a delivery done,
+  // because here is the one place every status change in the app passes
+  // through. When the call lived in doMarkDelivered it covered the driver,
+  // the courier link and Operations' delivered button, and silently missed
+  // the two paths that don't go through it: the Slider poller, which writes
+  // DELIVERED straight to the order, and Operations' "Change status"
+  // override. Those deliveries landed with no cost against them at all,
+  // which is the exact hole the cost ledger exists to close. Any new path
+  // has to log the status, so any new path is covered by construction.
+  //
+  // Safe to reach more than once: recordDeliveryEarning returns early when
+  // the order already has a row, and never throws — a delivery that
+  // physically happened must not be undone by a failure to price it.
+  if (toStatus === "DELIVERED") await recordDeliveryEarning(orderId);
 
   const metricName = KLAVIYO_STATUS_METRICS[toStatus];
   if (!metricName) return;

@@ -24,7 +24,13 @@ export function LocationStatus({
 }) {
   const placed = latitude !== null && longitude !== null;
   const routable = placed && isRoutablePrecision(locationPrecision);
-  const fromPin = locationSource === "PIN";
+  // A driver standing at the door is the best source there is, better than
+  // any pasted pin and far better than a lookup. It needs saying separately:
+  // treated as a plain geocode it read as "Found — exact building", which
+  // credits Google for something a person actually went and confirmed, and
+  // printed "Matched: Ali qaiser was here (±4 m)" underneath it.
+  const fromDriver = locationSource === "DRIVER_GPS";
+  const fromPin = locationSource === "PIN" || fromDriver;
 
   const tone = routable
     ? "border-emerald-200 bg-emerald-50 text-emerald-800"
@@ -33,23 +39,27 @@ export function LocationStatus({
   const exact = placed && isExactPrecision(locationPrecision);
   const headline = !placed
     ? "Not on the map yet"
-    : fromPin
-      ? "Pin confirmed"
-      : exact
-        ? "Found — exact building"
-        : routable
-          ? "Found — street level"
-          : "Only matched the emirate";
+    : fromDriver
+      ? "Pin set at the door"
+      : fromPin
+        ? "Pin confirmed"
+        : exact
+          ? "Found — exact building"
+          : routable
+            ? "Found — street level"
+            : "Only matched the emirate";
 
   const detail = !placed
     ? "We couldn't place this address. Ask the customer for their pin and paste it above."
-    : fromPin
-      ? "Someone pasted this pin, so it's taken as correct."
-      : exact
-        ? "Matched to a building — check it looks right."
-        : routable
-          ? "Matched to the right street, not the exact door. Fine for routing; the driver has the address and phone for the last bit."
-          : "Only matched the middle of the emirate, which could be 10km out. Ask the customer for their pin before this goes on a route.";
+    : fromDriver
+      ? `${locationLabel ?? "A driver"} — set from the doorstep, so this is the real address.`
+      : fromPin
+        ? "Someone pasted this pin, so it's taken as correct."
+        : exact
+          ? "Matched to a building — check it looks right."
+          : routable
+            ? "Matched to the right street, not the exact door. Fine for routing; the driver has the address and phone for the last bit."
+            : "Only matched the middle of the emirate, which could be 10km out. Ask the customer for their pin before this goes on a route.";
 
   return (
     <div className={cn("rounded-xl border px-3 py-2.5", tone)}>

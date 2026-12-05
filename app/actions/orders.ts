@@ -9,7 +9,6 @@ import { createUniqueTrackingToken } from "@/lib/trackingToken";
 import { savePhoto } from "@/lib/photos";
 import { locateOrder, locateOrderInBackground } from "@/lib/orderLocation";
 import { allBouquetsPhotographed } from "@/lib/bouquetPhotos";
-import { recordDeliveryEarning } from "@/lib/earnings";
 import { ACTIVE_STATUSES, ORDER_STATUSES, type OrderStatus } from "@/lib/status";
 import {
   deliveryTimeSlotFor,
@@ -639,10 +638,11 @@ async function doMarkDelivered(order: { id: string; status: string }, photo: Fil
     db.photo.create({ data: { orderId: order.id, type: "DELIVERY", url } }),
     db.order.update({ where: { id: order.id }, data: { status: "DELIVERED" } }),
   ]);
+  // logStatus writes the cost row — see lib/statusLog. Deliberately not
+  // called here as well: this function is only three of the five ways an
+  // order reaches DELIVERED, and pricing it from the one place they all
+  // share is what stops the other two being forgotten again.
   await logStatus(order.id, order.status, "DELIVERED", employeeId);
-  // Write the pay down now, while the facts are true. Doing it later would
-  // mean recomputing against whatever the rates happen to be then.
-  await recordDeliveryEarning(order.id);
 
   revalidatePath("/driver");
   revalidatePath("/ops");
