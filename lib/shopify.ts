@@ -105,20 +105,51 @@ export function orderFieldLookup(order: ShopifyOrderPayload) {
  * deadline (and falling back to being sorted by createdAt, i.e. "today").
  * YYYY-MM-DD is also accepted in case that ever changes back.
  */
+/**
+ * The checkout's delivery date, in whatever punctuation it arrives with.
+ *
+ * It used to arrive as "10-12-2026" and this accepted only that and ISO. On
+ * 12 December 2026 the date picker started sending "13/12/2026" instead, and
+ * every order since lost its delivery date — silently, because the time slot
+ * still came through, so an order would show a window and no day. Operations
+ * had to put the date back by hand on each one.
+ *
+ * So don't be fussy about separators. Day comes first: that is what the
+ * checkout sends, and it is how dates are written here. Where both numbers
+ * could be a month there is nothing in the string to tell us otherwise, so
+ * day-first stays the rule rather than a guess that silently differs.
+ */
 function parseDateComponents(dateStr: string): [number, number, number] | null {
-  const iso = dateStr.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-  if (iso) return [+iso[1], +iso[2], +iso[3]];
+  const parts = dateStr.trim().split(/[-/.\s]+/).filter(Boolean);
+  if (parts.length !== 3 || parts.some((p) => !/^\d{1,4}$/.test(p))) return null;
+  const [a, b, c] = parts.map(Number);
 
-  const dmy = dateStr.match(/^(\d{2})-(\d{2})-(\d{4})$/);
-  if (dmy) return [+dmy[3], +dmy[2], +dmy[1]];
+  // Year first means ISO: 2026-12-13.
+  const [year, month, day] = a > 31 ? [a, b, c] : [c, b, a];
 
-  return null;
+  if (year < 2000 || year > 2100) return null;
+  if (month < 1 || month > 12) return null;
+  if (day < 1 || day > 31) return null;
+  // Catches 31/02 and the like, which would otherwise roll into March.
+  if (new Date(Date.UTC(year, month - 1, day)).getUTCMonth() !== month - 1) return null;
+
+  return [year, month, day];
 }
 
 /** "6:00 PM - 9:00 PM" → 21:00. Combined with the delivery date for deadlineAt. */
 export function parseDeadline(dateStr: string | null, timeWindow: string | null): Date | null {
   const components = dateStr ? parseDateComponents(dateStr) : null;
-  if (!components) return null;
+  if (!components) {
+    // A date we were sent but couldn't read is a format change, and last time
+    // one of those cost a week of delivery dates before anyone traced it.
+    // Say so where it will be seen rather than returning null quietly.
+    if (dateStr) {
+      console.error("Shopify: unreadable delivery date — checkout format may have changed", {
+        value: dateStr,
+      });
+    }
+    return null;
+  }
   const [y, m, d] = components;
 
   const endTime = timeWindow?.split("-")[1]?.trim();
