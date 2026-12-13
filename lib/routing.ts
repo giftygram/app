@@ -128,7 +128,11 @@ export async function optimiseRoute(stops: Point[], from?: Point): Promise<Route
   const optimised = route.optimizedIntermediateWaypointIndex ?? middleIdx.map((_, i) => i);
   const order = [...optimised.map((i) => middleIdx[i]), farthest];
 
-  const homeM = await legHomeM(stops[farthest], shop, key);
+  // Unpaid, but real fuel: estimate it rather than record nought when Google
+  // won't say.
+  const homeM =
+    (await legHomeM(stops[farthest], shop, key)) ??
+    Math.round(crowDistanceM(stops[farthest], shop) * 1.4);
 
   return {
     ok: true,
@@ -156,8 +160,23 @@ export function crowDistanceM(a: Point, b: Point) {
   return 2 * R * Math.asin(Math.sqrt(h));
 }
 
-/** One point to another, for the unpaid drive home. */
-async function legHomeM(from: Point, to: Point, key: string): Promise<number> {
+/**
+ * One point to another, for the unpaid drive home.
+ *
+ * Returns null when Google didn't answer, and that distinction is the whole
+ * point of this function. It used to answer 0 for a timeout, a rate-limit, an
+ * error payload and a genuinely zero-length leg alike, and callers could not
+ * tell the difference — so a transient failure anywhere out in Abu Dhabi was
+ * written down as "this delivery is zero kilometres from the shop" and paid
+ * the 10 AED base and nothing for the drive. Fifty orders carried a stored 0,
+ * among them a 128 km run.
+ *
+ * The two cases are distinguishable in the response, so distinguish them: a
+ * route object that came back without distanceMeters really is nought metres
+ * (proto3 omits zero, which is how two orders in the same building look), but
+ * no route object at all means we don't know.
+ */
+async function legHomeM(from: Point, to: Point, key: string): Promise<number | null> {
   try {
     const res = await fetch(ROUTES_URL, {
       method: "POST",
@@ -170,26 +189,31 @@ async function legHomeM(from: Point, to: Point, key: string): Promise<number> {
       cache: "no-store",
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
+    if (!res.ok) return null;
     const data = await res.json();
-    return data.routes?.[0]?.distanceMeters ?? 0;
+    const route = data.routes?.[0];
+    return route ? (route.distanceMeters ?? 0) : null;
   } catch {
-    return 0;
+    return null;
   }
 }
 
 /** A lone stop: out and back, no ordering to do. */
 async function single(stop: Point, shop: Point, key: string): Promise<RouteOutcome> {
   const out = await legHomeM(shop, stop, key);
+  // Unknown is not zero. Saying so lets distanceFromShop answer null, which
+  // leaves the order unmeasured instead of priced at nothing.
+  if (out === null) return { ok: false, reason: "no-route" };
   return {
     ok: true,
     route: { order: [0], legDistancesM: [out], returnDistanceM: out, durationS: 0 },
   };
 }
 
-/** Road distance between any two points. */
-export async function distanceBetween(from: Point, to: Point): Promise<number> {
+/** Road distance between any two points, or null if Google didn't answer. */
+export async function distanceBetween(from: Point, to: Point): Promise<number | null> {
   const key = process.env.GOOGLE_MAPS_API_KEY;
-  if (!key) return 0;
+  if (!key) return null;
   return legHomeM(from, to, key);
 }
 

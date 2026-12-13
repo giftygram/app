@@ -101,10 +101,10 @@ export async function buildRoute(orderIds: string[], date: Date): Promise<BuildO
       const crow = crowDistanceM(shop, at);
       if (o.soloDistanceM !== null && o.soloDistanceM > 0) return o.soloDistanceM;
       const measured = await distanceBetween(shop, at);
-      // distanceBetween reports 0 when Google can't be reached, which would
-      // peg this stop's ceiling at nothing. Only believe a zero when the stop
-      // really is on the shop's doorstep.
-      if (measured > 0 || crow < 200) return measured;
+      // A zero is believable only on the shop's own doorstep; null means
+      // Google never answered. Either way, don't peg this stop's ceiling at
+      // nothing.
+      if (measured !== null && (measured > 0 || crow < 200)) return measured;
       // No answer from Google: road distance is reliably longer than the
       // straight line, never shorter, so a generous factor keeps this a
       // ceiling rather than a pay cut.
@@ -146,10 +146,12 @@ export async function buildRoute(orderIds: string[], date: Date): Promise<BuildO
     const visitOrder = outcome.route.order.map((local) => idx[local]);
     const legDistancesM = outcome.route.legDistancesM;
     const last = orders[visitOrder[visitOrder.length - 1]];
-    const returnDistanceM = await distanceBetween(
-      { latitude: last.latitude!, longitude: last.longitude! },
-      shop
-    );
+    // The drive home, which the driver isn't paid for but does burn fuel on.
+    // If Google won't say, estimate it rather than booking it as nought: the
+    // fuel is spent either way, and a zero would flatter the route's cost.
+    const lastAt = { latitude: last.latitude!, longitude: last.longitude! };
+    const returnDistanceM =
+      (await distanceBetween(lastAt, shop)) ?? Math.round(crowDistanceM(lastAt, shop) * 1.4);
 
     // Each stop is paid for the leg that arrives at it — shop to the first,
     // then stop to stop — but never for more than that delivery is worth on
