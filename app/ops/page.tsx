@@ -6,9 +6,31 @@ import { DayStats } from "@/components/day-stats";
 import { TimeSlotFilter } from "@/components/time-slot-filter";
 import { ACTIVE_STATUSES, isOverdue, isDueSoon, type OrderStatus } from "@/lib/status";
 import { isFarEmirate } from "@/lib/emirates";
+import { judgeOnTime } from "@/lib/earnings";
 import { phoneSearchKey } from "@/lib/whatsapp";
 import { addDays, formatDeliveryWindow, fromDateParam, startOfDay, toDateParam } from "@/lib/date";
 import { cn } from "@/lib/cn";
+
+/**
+ * What every list on this page needs about an order.
+ *
+ * Shared because the page feeds the same card from four different queries —
+ * today's list, search, and two others — and when one of them was missing
+ * the delivery event, three of the four stopped type-checking rather than
+ * quietly rendering a card with no on-time badge. Keep it that way.
+ */
+const ORDER_LIST_INCLUDE = {
+  florist: true,
+  driver: true,
+  // When it actually landed. The first DELIVERED event, not updatedAt —
+  // that moves for any later edit to the order.
+  statusEvents: {
+    where: { toStatus: "DELIVERED" },
+    orderBy: { createdAt: "asc" },
+    take: 1,
+    select: { createdAt: true },
+  },
+} as const;
 
 const FILTERS: { key: string; label: string }[] = [
   { key: "all", label: "All" },
@@ -61,7 +83,7 @@ export default async function OpsBoardPage(props: PageProps<"/ops">) {
           ...(phoneMatchIds.length > 0 ? [{ id: { in: phoneMatchIds } }] : []),
         ],
       },
-      include: { florist: true, driver: true },
+      include: ORDER_LIST_INCLUDE,
       orderBy: [{ createdAt: "desc" }],
       take: 100,
     });
@@ -88,7 +110,7 @@ export default async function OpsBoardPage(props: PageProps<"/ops">) {
   if (filter === "nodate") {
     const orders = await db.order.findMany({
       where: { deadlineAt: null, status: { in: ACTIVE_STATUSES } },
-      include: { florist: true, driver: true },
+      include: ORDER_LIST_INCLUDE,
       orderBy: { createdAt: "asc" },
       take: 200,
     });
@@ -124,7 +146,7 @@ export default async function OpsBoardPage(props: PageProps<"/ops">) {
           { locationPrecision: { notIn: ["PIN", "ROOFTOP", "RANGE_INTERPOLATED", "GEOMETRIC_CENTER"] } },
         ],
       },
-      include: { florist: true, driver: true },
+      include: ORDER_LIST_INCLUDE,
       orderBy: [{ deadlineAt: { sort: "asc", nulls: "last" } }, { createdAt: "asc" }],
       take: 200,
     });
@@ -155,7 +177,7 @@ export default async function OpsBoardPage(props: PageProps<"/ops">) {
     const todayStart = startOfDay(new Date());
     const orders = await db.order.findMany({
       where: { deadlineAt: { lt: todayStart }, status: { in: ACTIVE_STATUSES } },
-      include: { florist: true, driver: true },
+      include: ORDER_LIST_INCLUDE,
       orderBy: { deadlineAt: "asc" },
       take: 200,
     });
@@ -207,7 +229,7 @@ export default async function OpsBoardPage(props: PageProps<"/ops">) {
     db.order.findMany({ where: dateWhere, select: { status: true } }),
     db.order.findMany({
       where: { AND: [dateWhere, statusWhere, slotWhere] },
-      include: { florist: true, driver: true },
+      include: ORDER_LIST_INCLUDE,
       // Explicit nulls placement — Prisma's default for an unqualified "asc"
       // is not guaranteed to match Postgres's own NULLS LAST default, and an
       // order with no deadline jumping to the front of a time-sorted list is
@@ -288,7 +310,41 @@ function SearchBar({ q }: { q: string }) {
   );
 }
 
-type OrderRow = Awaited<ReturnType<typeof db.order.findMany<{ include: { florist: true; driver: true } }>>>[number];
+type OrderRow = Awaited<
+  ReturnType<typeof db.order.findMany<{ include: typeof ORDER_LIST_INCLUDE }>>
+>[number];
+
+/**
+ * Did this delivery make the window the customer picked?
+ *
+ * null for anything not delivered yet, and for a delivery nobody chose a
+ * window for — those carry a noon default that was never promised to
+ * anyone, so marking one "delayed" would be inventing a broken promise.
+ * Same rule as the reliability report and the earnings ledger, from the
+ * same function, so the badge here and the percentage there can never
+ * disagree.
+ */
+function deliveryTiming(order: OrderRow) {
+  if (order.status !== "DELIVERED") return null;
+  const landed = order.statusEvents[0]?.createdAt;
+  if (!landed) return null;
+  const onTime = judgeOnTime(landed, order.deadlineAt, order.deliveryTimeSlot);
+  if (onTime === null) return null;
+  return { onTime, lateByMs: onTime ? 0 : landed.getTime() - order.deadlineAt!.getTime() };
+}
+
+/** "3h 10m", "45m", "2 days" — how far past the window it went. */
+function lateness(ms: number) {
+  const minutes = Math.max(1, Math.round(ms / 60000));
+  if (minutes < 60) return `${minutes}m late`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) {
+    const rest = minutes % 60;
+    return rest ? `${hours}h ${rest}m late` : `${hours}h late`;
+  }
+  const days = Math.round(hours / 24);
+  return `${days} day${days === 1 ? "" : "s"} late`;
+}
 
 function OrderList({ orders, emptyMessage }: { orders: OrderRow[]; emptyMessage: string }) {
   // Overdue and due-soon orders float to the top so ops never miss them.
@@ -317,6 +373,7 @@ function OrderList({ orders, emptyMessage }: { orders: OrderRow[]; emptyMessage:
         const status = order.status as OrderStatus;
         const overdue = isOverdue(order.deadlineAt, status);
         const dueSoon = isDueSoon(order.deadlineAt, status);
+        const timing = deliveryTiming(order);
         return (
           <li key={order.id}>
             <Link
@@ -370,6 +427,18 @@ function OrderList({ orders, emptyMessage }: { orders: OrderRow[]; emptyMessage:
                     </span>
                   )}
                   <StatusChip status={status} />
+                  {timing && (
+                    <span
+                      className={cn(
+                        "text-[11px] font-semibold rounded-full px-2 py-0.5 whitespace-nowrap border",
+                        timing.onTime
+                          ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                          : "bg-red-50 text-red-600 border-red-200"
+                      )}
+                    >
+                      {timing.onTime ? "On time" : lateness(timing.lateByMs)}
+                    </span>
+                  )}
                 </div>
               </div>
             </Link>

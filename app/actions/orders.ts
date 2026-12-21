@@ -11,7 +11,6 @@ import { locateOrder, locateOrderInBackground } from "@/lib/orderLocation";
 import { allBouquetsPhotographed } from "@/lib/bouquetPhotos";
 import { ACTIVE_STATUSES, ORDER_STATUSES, type OrderStatus } from "@/lib/status";
 import {
-  deliveryTimeSlotFor,
   deliveryTimeSlotForDeadline,
   formatDubaiDateTime,
   fromDatetimeLocalValue,
@@ -35,7 +34,10 @@ export async function createOrderAction(formData: FormData) {
   const notes = String(formData.get("notes") ?? "").trim() || null;
   const deadlineRaw = String(formData.get("deadlineAt") ?? "");
   const deadlineAt = deadlineRaw ? fromDatetimeLocalValue(deadlineRaw) : null;
-  const deliveryTimeSlot = deadlineAt ? deliveryTimeSlotFor(deadlineAt) : null;
+  // The time typed here is the window's end, as deadlineAt is everywhere
+  // else — see updateOrderAction below for what the other helper did to 751
+  // orders.
+  const deliveryTimeSlot = deadlineAt ? deliveryTimeSlotForDeadline(deadlineAt) : null;
 
   if (!recipientName || !recipientPhone || !deliveryAddress) {
     throw new Error("Recipient name, phone, and address are required.");
@@ -102,12 +104,19 @@ export async function updateOrderAction(orderId: string, formData: FormData) {
   // Only re-derive the slot when the deadline actually moved off its
   // previous value — recomputing it on every incidental edit (a typo'd
   // address, say) would reclassify orders sitting exactly on a Shopify
-  // window boundary into the adjacent slot, since deliveryTimeSlotFor
-  // treats a bare deadline as "start of its slot" while Shopify's own
-  // deadlineAt is always stored as a window's *end*.
+  // window boundary into the adjacent slot.
+  //
+  // deliveryTimeSlotForDeadline, not deliveryTimeSlotFor: deadlineAt is a
+  // window's *end* everywhere else in the app, and deliveryTimeSlotFor
+  // answers "which window contains this time". Typing 3:00 PM therefore
+  // labelled the order "3:00 PM - 6:00 PM" while leaving the deadline at
+  // 3:00 PM — the start of the window shown — so it went overdue on
+  // Operations' screen the moment it was saved and counted late in every
+  // on-time figure, three hours before the promise it displayed. 751
+  // orders were carrying that gap.
   const deliveryTimeSlot =
     deadlineAt && deadlineAt.getTime() !== order.deadlineAt?.getTime()
-      ? deliveryTimeSlotFor(deadlineAt)
+      ? deliveryTimeSlotForDeadline(deadlineAt)
       : deadlineAt
         ? order.deliveryTimeSlot
         : null;
