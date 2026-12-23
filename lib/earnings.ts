@@ -2,6 +2,7 @@ import { db } from "@/lib/db";
 import { DRIVER_RATES, priceSolo, paidDistanceM } from "@/lib/driverPay";
 import { distanceFromShop, crowDistanceM } from "@/lib/routing";
 import { shopLocation } from "@/lib/geocode";
+import { DELIVERY_TIME_WINDOWS } from "@/lib/date";
 
 /**
  * Recording and reporting what deliveries cost.
@@ -22,6 +23,12 @@ import { shopLocation } from "@/lib/geocode";
  * dragged the fleet's score from 59% down to 53%, and one driver's from 38%
  * to 31%, for something no driver did. Those return null and sit out of the
  * score entirely.
+ *
+ * A slot that isn't one of the five real windows is no window either: a
+ * handful of checkouts come through carrying the dropdown's own placeholder
+ * ("Please Select Time...") as the chosen value. Treating that as a promise
+ * scored those orders against the same noon default, which is the very thing
+ * the null case above exists to avoid.
  */
 export function judgeOnTime(
   deliveredAt: Date,
@@ -29,6 +36,7 @@ export function judgeOnTime(
   deliveryTimeSlot: string | null
 ): boolean | null {
   if (!deadlineAt || !deliveryTimeSlot) return null;
+  if (!DELIVERY_TIME_WINDOWS.some((w) => w.label === deliveryTimeSlot)) return null;
   return deliveredAt <= deadlineAt;
 }
 

@@ -57,6 +57,47 @@ export function deliveryTimeSlotForDeadline(d: Date): string | null {
   return deliveryTimeSlotFor(d);
 }
 
+/**
+ * Moves a hand-entered delivery time to the end of the window it falls in.
+ *
+ * GiftyGram sells three-hour windows, not exact times: the customer is told
+ * "3:00 PM - 6:00 PM", so the promise the business made is 6:00 PM. The ops
+ * form, though, captures a single "Deliver by" instant, and staff type a time
+ * somewhere inside the intended window — 4:00 PM for a 3:00 PM - 6:00 PM
+ * delivery. Storing that literally made deadlineAt stricter than the promise:
+ * the card showed the window (derived from the typed time), while the deadline
+ * sat an hour or two earlier, so the order went overdue on Operations' board
+ * and counted late in every on-time figure while still inside its own window.
+ * GG-1990 — promised 3:00 PM - 6:00 PM, delivered 5:28 PM — was scored
+ * "1h 29m late" against a 4:00 PM deadline nobody had promised the customer.
+ *
+ * A time already at a window's end is untouched, and so is one outside every
+ * window (before 9:00 AM, say) — there is no window to snap it to, and
+ * inventing one would overwrite a real instruction.
+ */
+export function snapDeadlineToWindowEnd(d: Date): Date {
+  const dubai = toDubaiWallClock(d);
+  const minutes = dubai.getUTCHours() * 60 + dubai.getUTCMinutes();
+
+  // Already a window's end — including the 9:00 PM - 12:00 AM window, which
+  // stores 23:59:59.999 rather than a clean midnight (see parseDeadline).
+  if (DELIVERY_TIME_WINDOWS.some((w) => w.endMin === minutes)) return d;
+  if (minutes === 24 * 60 - 1) return d;
+
+  const w = DELIVERY_TIME_WINDOWS.find((x) => minutes >= x.startMin && minutes < x.endMin);
+  if (!w) return d;
+
+  const dayStart = fromDubaiComponents(
+    dubai.getUTCFullYear(),
+    dubai.getUTCMonth() + 1,
+    dubai.getUTCDate(),
+  );
+  // The last window closes at 23:59:59.999, not a clean midnight — the exact
+  // value parseDeadline stores, so the two paths produce identical instants.
+  if (w.endMin === 24 * 60) return new Date(dayStart.getTime() + 24 * 60 * 60 * 1000 - 1);
+  return new Date(dayStart.getTime() + w.endMin * 60 * 1000);
+}
+
 /** Dubai-local YYYY-MM-DD, matching what a <input type="date"> produces. */
 export function toDateParam(d: Date) {
   const dubai = toDubaiWallClock(d);
@@ -185,13 +226,34 @@ export function formatDubaiDate(d: Date) {
 }
 
 /**
- * "Aug 20, 2026 · 6:00 PM - 9:00 PM" when Shopify's actual delivery window
- * is known, otherwise the plain computed timestamp ("Aug 20, 2026, 9:00 PM").
+ * True when the deadline sits exactly at the end of the window it is labelled
+ * with — i.e. the deadline and the window shown on screen agree.
+ */
+export function deadlineClosesItsWindow(deadlineAt: Date, deliveryTimeSlot: string | null) {
+  if (!deliveryTimeSlot) return false;
+  const w = DELIVERY_TIME_WINDOWS.find((w) => w.label === deliveryTimeSlot);
+  if (!w) return false;
+  const dubai = toDubaiWallClock(deadlineAt);
+  const minutes = dubai.getUTCHours() * 60 + dubai.getUTCMinutes();
+  // The 9:00 PM - 12:00 AM window stores 23:59:59.999, never a clean midnight.
+  return minutes === w.endMin || (w.endMin === 24 * 60 && minutes === 24 * 60 - 1);
+}
+
+/**
+ * "Aug 20, 2026 · 6:00 PM - 9:00 PM" when the deadline closes the window it is
+ * labelled with, which snapDeadlineToWindowEnd now guarantees for every order
+ * whose time falls inside one.
+ *
+ * A deadline outside all five windows (an early-morning hand-entered time, say)
+ * has no window to show, so it is printed as the time it actually is rather
+ * than borrowing a window label it does not meet.
  */
 export function formatDeliveryWindow(deadlineAt: Date | null, deliveryTimeSlot: string | null) {
   if (!deadlineAt) return null;
-  if (deliveryTimeSlot) return `${formatDubaiDate(deadlineAt)} · ${deliveryTimeSlot}`;
-  return formatDubaiDateTime(deadlineAt);
+  if (deadlineClosesItsWindow(deadlineAt, deliveryTimeSlot)) {
+    return `${formatDubaiDate(deadlineAt)} · ${deliveryTimeSlot}`;
+  }
+  return `${formatDubaiDate(deadlineAt)} · by ${formatDubaiTime(deadlineAt)}`;
 }
 
 /** Compact event timestamp: just the time today, otherwise date + time. */

@@ -14,6 +14,7 @@ import {
   deliveryTimeSlotForDeadline,
   formatDubaiDateTime,
   fromDatetimeLocalValue,
+  snapDeadlineToWindowEnd,
 } from "@/lib/date";
 import { logStatus } from "@/lib/statusLog";
 import { assertCanAttachCourier, shouldPromoteOnAttach } from "@/lib/dispatchReady";
@@ -33,10 +34,11 @@ export async function createOrderAction(formData: FormData) {
   const occasion = String(formData.get("occasion") ?? "").trim() || null;
   const notes = String(formData.get("notes") ?? "").trim() || null;
   const deadlineRaw = String(formData.get("deadlineAt") ?? "");
-  const deadlineAt = deadlineRaw ? fromDatetimeLocalValue(deadlineRaw) : null;
-  // The time typed here is the window's end, as deadlineAt is everywhere
-  // else — see updateOrderAction below for what the other helper did to 751
-  // orders.
+  const typedDeadline = deadlineRaw ? fromDatetimeLocalValue(deadlineRaw) : null;
+  // Staff type a time inside the window they mean ("4:00 PM" for a
+  // 3:00 PM - 6:00 PM delivery), but the customer was promised the window, so
+  // the deadline is its end — see snapDeadlineToWindowEnd.
+  const deadlineAt = typedDeadline ? snapDeadlineToWindowEnd(typedDeadline) : null;
   const deliveryTimeSlot = deadlineAt ? deliveryTimeSlotForDeadline(deadlineAt) : null;
 
   if (!recipientName || !recipientPhone || !deliveryAddress) {
@@ -100,7 +102,8 @@ export async function updateOrderAction(orderId: string, formData: FormData) {
   const occasion = String(formData.get("occasion") ?? "").trim() || null;
   const notes = String(formData.get("notes") ?? "").trim() || null;
   const deadlineRaw = String(formData.get("deadlineAt") ?? "");
-  const deadlineAt = deadlineRaw ? fromDatetimeLocalValue(deadlineRaw) : null;
+  const typedDeadline = deadlineRaw ? fromDatetimeLocalValue(deadlineRaw) : null;
+  const deadlineAt = typedDeadline ? snapDeadlineToWindowEnd(typedDeadline) : null;
   // Only re-derive the slot when the deadline actually moved off its
   // previous value — recomputing it on every incidental edit (a typo'd
   // address, say) would reclassify orders sitting exactly on a Shopify
@@ -177,8 +180,9 @@ export async function rescheduleOrderAction(orderId: string, formData: FormData)
   const order = await db.order.findUniqueOrThrow({ where: { id: orderId } });
 
   const deadlineRaw = String(formData.get("deadlineAt") ?? "");
-  const deadlineAt = deadlineRaw ? fromDatetimeLocalValue(deadlineRaw) : null;
-  if (!deadlineAt) throw new Error("Choose a new delivery date and time.");
+  const typedDeadline = deadlineRaw ? fromDatetimeLocalValue(deadlineRaw) : null;
+  if (!typedDeadline) throw new Error("Choose a new delivery date and time.");
+  const deadlineAt = snapDeadlineToWindowEnd(typedDeadline);
   const deliveryTimeSlot = deliveryTimeSlotForDeadline(deadlineAt);
 
   await db.order.update({ where: { id: orderId }, data: { deadlineAt, deliveryTimeSlot, editedByOps: true } });
